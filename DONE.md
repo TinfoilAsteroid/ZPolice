@@ -2,6 +2,15 @@
 
 Completed items moved from TODO.md, under the same headings.
 
+## Pi accelerator (2026-11-25)
+
+- (Done 2026-11-25: `PI_ACCEL`, the city's maths on a Raspberry Pi over the
+  Pi debug interface: `piaccel.asm` (the Z80 side, the mailbox in page 96),
+  `pi/piaccel` (the Pi side, Python), nexsim's `PiDebugSlave` and
+  `tests/test_piaccel.py`, `build.bat pi`. In the emulator the Pi's list
+  draws the ten render views as the Z80 does but for edges a pixel out; the
+  Z80's frame time falls by 40%. See docs/PIACCEL.md.)
+
 ## Graphics
 
 - (Done 2026-11-06: `build.bat release`: a release build with the debug

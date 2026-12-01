@@ -1,0 +1,82 @@
+/* The transport on the Pi: SPI0 (GPIO 8 CE0, 9 MISO, 10 MOSI, 11 SCLK) to the Next's Pi debug interface, through
+ * Linux spidev (dtparam=spi=on in config.txt: /dev/spidev0.0).  Mode 0, MSB first, 8 bits; one exchange is one
+ * chip select (one SPI_IOC_MESSAGE transfer). */
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "piaccel.h"
+
+#ifdef __linux__
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/spi/spidev.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+typedef struct {
+    Transport t;
+    int fd;
+    uint32_t hz;
+} Spi;
+
+static int spi_exchange(Transport *t, const uint8_t *tx, uint8_t *rx, size_t n)
+{
+    Spi *s = (Spi *)t;
+    struct spi_ioc_transfer x;
+    memset(&x, 0, sizeof x);
+    x.tx_buf = (unsigned long)tx;
+    x.rx_buf = (unsigned long)rx;
+    x.len = (uint32_t)n;
+    x.speed_hz = s->hz;
+    x.bits_per_word = 8;
+    if (ioctl(s->fd, SPI_IOC_MESSAGE(1), &x) < 0) {
+        fprintf(stderr, "spi: %s\n", strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+static void spi_close(Transport *t)
+{
+    Spi *s = (Spi *)t;
+    close(s->fd);
+    free(s);
+}
+
+Transport *spi_open(int bus, int device, uint32_t hz)
+{
+    char path[32];
+    snprintf(path, sizeof path, "/dev/spidev%d.%d", bus, device);
+    int fd = open(path, O_RDWR);
+    if (fd < 0) {
+        fprintf(stderr, "%s: %s (is SPI on? dtparam=spi=on in config.txt)\n", path, strerror(errno));
+        return NULL;
+    }
+    uint8_t mode = SPI_MODE_0, bits = 8;
+    if (ioctl(fd, SPI_IOC_WR_MODE, &mode) < 0 || ioctl(fd, SPI_IOC_WR_BITS_PER_WORD, &bits) < 0 ||
+        ioctl(fd, SPI_IOC_WR_MAX_SPEED_HZ, &hz) < 0) {
+        fprintf(stderr, "%s: setting it up: %s\n", path, strerror(errno));
+        close(fd);
+        return NULL;
+    }
+    Spi *s = calloc(1, sizeof *s);
+    s->t.exchange = spi_exchange;
+    s->t.close = spi_close;
+    s->fd = fd;
+    s->hz = hz;
+    return &s->t;
+}
+
+#else
+
+Transport *spi_open(int bus, int device, uint32_t hz)
+{
+    (void)bus;
+    (void)device;
+    (void)hz;
+    fprintf(stderr, "no spidev here (Linux only): use --pipe for the tests\n");
+    return NULL;
+}
+
+#endif

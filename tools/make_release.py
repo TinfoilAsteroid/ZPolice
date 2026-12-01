@@ -1,19 +1,25 @@
 """Make the release folder, release/, from a build with -DRELEASE (build.bat
 release): the game (release_tmp/zpolice.nex), the data files it reads and
 nothing else (not the .TXL / .TXC text forms, nor a player's KEYS.ZPK or
-SAVEGAME.ZPS), and the player's manual, docs/MANUAL.txt.
+SAVEGAME.ZPS), the player's manual, docs/MANUAL.txt, and the Pi accelerator's
+C program (pi/c: its source and piaccel.sh, the source in one script for
+sending to the Pi; docs/PI_HOWTO.md).
 
     release/zpolice.nex
     release/ZPDATA/...
     release/MANUAL.txt
+    release/pi/piaccel.sh, release/pi/c/...
 
     python tools/make_release.py          the release folder
-    python tools/make_release.py debug    the debug folder, the same way from
-                                          the normal (debug) build: zpolice.nex
-                                          and its zpolice.map and zpolice.sym
-                                          (for CSpect's debugger), ZPDATA,
-                                          MANUAL.txt (build.bat does this after
-                                          every build without release)
+    python tools/make_release.py debug [name]
+                                          the debug folder, the same way from
+                                          the debug build: name.nex (zpolice,
+                                          or zpolice_hw, _pi, _pihw: the build
+                                          build.bat just made) and its .map
+                                          and .sym (for CSpect's debugger),
+                                          ZPDATA, MANUAL.txt, pi (build.bat
+                                          does this after every build without
+                                          release)
 
 The folder is made afresh each time, so anything else left in it goes.
 """
@@ -31,6 +37,7 @@ LEVELS = 50
 CITIES = 10
 
 MANUAL = os.path.join(ROOT, "docs", "MANUAL.txt")
+PI_C = os.path.join(ROOT, "pi", "c")
 
 
 def game_files():
@@ -58,14 +65,30 @@ def clear_release(out=RELEASE):
                 pass
 
 
+def pi_files(out):
+    """pi/c's source and piaccel.sh (tools/pi_shar.py) into out/pi: piaccel.sh at the top (the one file to send
+    to the Pi with .p3), the source files in pi/c (to copy over by USB or a share and make)"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import pi_shar
+    pi_shar.main()                      # (up to date)
+    os.makedirs(os.path.join(out, "pi", "c"), exist_ok=True)
+    shutil.copy2(pi_shar.OUT, os.path.join(out, "pi", "piaccel.sh"))
+    for f in pi_shar.FILES:
+        shutil.copy2(os.path.join(PI_C, f), os.path.join(out, "pi", "c", f))
+    return len(pi_shar.FILES)
+
+
 def main(argv=sys.argv[1:]):
     if "debug" in argv:
-        out, src, extra = DEBUG, ROOT, ["zpolice.map", "zpolice.sym"]
+        rest = [a for a in argv if a != "debug"]
+        name = rest[0] if rest else "zpolice"
+        out, src, extra = DEBUG, ROOT, [name + ".map", name + ".sym"]
         hint = "build first (build.bat)"
     else:
+        name = "zpolice"
         out, src, extra = RELEASE, TMP, []
         hint = "assemble with -DRELEASE first (build.bat release)"
-    nex = os.path.join(src, "zpolice.nex")
+    nex = os.path.join(src, name + ".nex")
     if not os.path.exists(nex):
         raise SystemExit(f"no {nex}: {hint}")
     files = game_files()
@@ -80,7 +103,9 @@ def main(argv=sys.argv[1:]):
     with open(MANUAL, encoding="ascii") as src_f, \
             open(os.path.join(out, "MANUAL.txt"), "w", encoding="ascii", newline="\r\n") as f:
         f.write(src_f.read())
-    print(f"wrote {out}: zpolice.nex, {', '.join(extra + ['MANUAL.txt'])}, ZPDATA ({len(files)} files)")
+    npi = pi_files(out)
+    print(f"wrote {out}: {name}.nex, {', '.join(extra + ['MANUAL.txt'])}, ZPDATA ({len(files)} files), "
+          f"pi (piaccel.sh, {npi} source files)")
 
 
 if __name__ == "__main__":

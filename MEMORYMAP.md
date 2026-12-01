@@ -117,6 +117,7 @@ for this slot.
 | 37 `PAGE_LEVELEND` | `levelend.asm`   | `$C436` |
 | 38–67 `PAGE_GFX0` on (at most 48 pages, to 85) | the figures' graphics: no code (`ZPDATA/SPRITES.ZPG`, made by `gengraphics.py`) | — |
 | 86–95 `PAGE_L320_BG` | the background copy of a 320x256 screen (`l320_bg_save`): the load-out's picture, put back under text that changes (`l320_restore`), through slot 4 | — |
+| 96 `PAGE_PIACCEL` | `PI_ACCEL` builds only: the Pi accelerator's mailbox (`piaccel.asm`, docs/PIACCEL.md), mapped into slot 2 over the occlusion page while the Z80 reads or writes it. Past 1MB: the .nex asks for 2MB | — |
 
 The figures' graphics pages are mapped here only while the city is drawn
 (the game logic doesn't run then): `spr_lod` maps page 38 (the directory),

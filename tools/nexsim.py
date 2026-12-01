@@ -1051,6 +1051,164 @@ class Cpu:
 
 
 # ----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+class PiDebugSlave:
+    """The official Pi debug interface (core 3.02.04 on, pi_debug_control; docs/PIACCEL.md; EliteNext's nexsim has
+    the same class) as a Pi sees it: one exchange(sent) is one SPI chip select, and returns the bytes that came back (as many as were sent), so the Pi side
+    (pi/piaccel) can drive the emulator in place of spidev. Off (MISO reads 0) unless NextReg $A0 bit 1 is set.
+
+    Modelled as on the Next: SRAM addresses are physical (8K page p at $40000 + p * $2000); banks 5 and 7 (pages $0A,
+    $0B, $0E) are only in block RAM, so an SRAM write to them goes to a copy the Z80 never sees (self.hidden) and the
+    BRAM commands reach them only while paused; below $40000 (ROMs, DivMMC) reads $FF and writes nothing. Pausing sets
+    self.paused, which a test's step loop has to honour (nexsim doesn't stop on its own). A bad command sets the error
+    bit until the next STATUS read. self.log has (command, address, length) for every memory command."""
+
+    VERSION = 0x10
+    CAPABILITIES = 0x7F                 # all but the tape hotkeys
+    BRAM_PAGES = (0x0A, 0x0B, 0x0E)
+    REGS = ("A", "F", "B", "C", "D", "E", "H", "L")
+
+    def __init__(self, cpu):
+        self.cpu = cpu
+        self.paused = False
+        self.error = False
+        self.hidden = {}
+        self.log = []
+        self.system = []                # CMD_SYSTEM bits sent (resets and NMIs aren't modelled)
+        self.written = 0                # SRAM bytes written
+
+    def enabled(self):
+        return bool(self.cpu.nextreg.get(0xA0, 0) & 2)
+
+    def _page(self, addr, write):
+        """(the 8K page's bytearray, offset) for a physical SRAM address, or (None, 0) below $40000"""
+        if addr < 0x40000:
+            return None, 0
+        p = (addr - 0x40000) >> 13
+        if p in self.BRAM_PAGES:
+            buf = self.hidden.get(p)
+            if buf is None:
+                buf = self.hidden[p] = bytearray(8192)
+            return buf, addr & 0x1FFF
+        return self.cpu.page(p), addr & 0x1FFF
+
+    def _bram(self, addr):
+        page = (0x0A + (addr >> 13 & 1)) if not addr & 0x8000 else 0x0E
+        return self.cpu.page(page), addr & 0x1FFF
+
+    def _nextreg(self, reg):
+        cpu = self.cpu
+        sel = cpu.nr_sel
+        cpu.nr_sel = reg
+        try:
+            return cpu.port_in(0x253B)
+        finally:
+            cpu.nr_sel = sel
+
+    def _cpu_reg(self, n, value=None):
+        cpu = self.cpu
+        if n < 0x10:
+            bank = cpu.r if n < 8 else cpu.alt
+            k = "BCDEHLFA".index(self.REGS[n & 7])
+            if value is None:
+                return bank[k]
+            bank[k] = value
+            return 0
+        pairs = {0x10: ("ix", 8), 0x11: ("ix", 0), 0x12: ("iy", 8), 0x13: ("iy", 0),
+                 0x14: ("sp", 8), 0x15: ("sp", 0), 0x16: ("pc", 8), 0x17: ("pc", 0)}
+        if n in pairs:
+            name, shift = pairs[n]
+            v = getattr(cpu, name)
+            if value is None:
+                return v >> shift & 0xFF
+            setattr(cpu, name, (v & ~(0xFF << shift) | value << shift) & 0xFFFF)
+            return 0
+        if n == 0x18:
+            if value is None:
+                return getattr(cpu, "i", 0)
+            cpu.i = value
+            return 0
+        if n == 0x1A:                   # 0 0 IM1 IM0 0 HALT IFF2 IFF1
+            return getattr(cpu, "im", 0) << 4 | (3 if cpu.iff else 0)
+        return 0
+
+    def exchange(self, sent):
+        sent = bytes(sent)
+        out = bytearray(len(sent))
+        if not sent or not self.enabled():
+            return bytes(out)
+        cmd = sent[0]
+        if cmd >> 4 != 0xA:
+            self.error = True
+            return bytes(out)
+        op = cmd & 15
+
+        def need(n):
+            if len(sent) < n:
+                self.error = True
+                return False
+            return True
+        if op == 0x1 and need(4):                   # VERSION
+            out[2], out[3] = self.VERSION, self.CAPABILITIES
+        elif op == 0x2 and need(4):                 # STATUS
+            out[2] = (0x40 if self.paused else 0) | 0x10 | 0x08 | (1 if self.error else 0)
+            self.error = False
+        elif op == 0x3 and need(2):                 # SYSTEM
+            self.system.append(sent[1])
+        elif op in (0x4, 0x6):                      # PAUSE, STEP (a step is a pause here)
+            self.paused = True
+        elif op == 0x5:                             # RESUME
+            self.paused = False
+        elif op in (0x7, 0x8) and need(6):          # SRAM READ / WRITE
+            addr = (sent[1] & 0x1F) << 16 | sent[2] << 8 | sent[3]
+            n = sent[4] << 8 | sent[5]
+            self.log.append((cmd, addr, n))
+            if op == 0x7:
+                for k in range(min(n, len(sent) - 7)):
+                    buf, off = self._page(addr + k, False)
+                    out[7 + k] = buf[off] if buf is not None else 0xFF
+            else:
+                data = sent[6:6 + n]
+                for k, v in enumerate(data):
+                    buf, off = self._page(addr + k, True)
+                    if buf is not None:
+                        buf[off] = v
+                self.written += len(data)
+        elif op in (0x9, 0xA) and need(5):          # BRAM READ / WRITE (banks 5 and 7, paused)
+            addr = sent[1] << 8 | sent[2]
+            n = sent[3] << 8 | sent[4]
+            self.log.append((cmd, addr, n))
+            if not self.paused:
+                self.error = True
+            elif op == 0x9:
+                for k in range(min(n, len(sent) - 6)):
+                    a = addr & 0x8000 | ((addr + k) & (0x1FFF if addr & 0x8000 else 0x3FFF))
+                    buf, off = self._bram(a)
+                    out[6 + k] = buf[off]
+            else:
+                for k, v in enumerate(sent[5:5 + n]):
+                    a = addr & 0x8000 | ((addr + k) & (0x1FFF if addr & 0x8000 else 0x3FFF))
+                    buf, off = self._bram(a)
+                    buf[off] = v
+        elif op == 0xB and need(4):                 # NEXTREG READ
+            out[3] = self._nextreg(sent[1])
+        elif op == 0xC and need(3):                 # NEXTREG WRITE
+            self.cpu.set_nextreg(sent[1], sent[2])
+        elif op in (0xD, 0xE) and need(4):          # CPU REG READ / WRITE (paused)
+            if not self.paused:
+                self.error = True
+            elif op == 0xD:
+                out[3] = self._cpu_reg(sent[1] & 0x1F)
+            else:
+                self._cpu_reg(sent[1] & 0x1F, sent[2])
+        elif op not in (0x0, 0x1, 0x2, 0x3):
+            self.error = True
+        return bytes(out)
+
+
+# ----------------------------------------------------------------------------
+
+
 def load_nex(cpu, path):
     data = open(path, "rb").read()
     assert data[:4] == b"Next", "not a NEX file"

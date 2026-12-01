@@ -191,6 +191,9 @@ PAGE_GFX0               equ 38          ; the figures' graphics (pages 38-95,
                                         ; ZPDATA/SPRITES.ZPG at start-up; each
                                         ; mapped at $C000 (slot 6) to draw
 GFX_SHARED              equ PAGE_L320_BG - PAGE_GFX0    ; (its first shared page)
+PAGE_PIACCEL            equ 96          ; PI_ACCEL: the Pi accelerator's
+                                        ; mailbox (piaccel.asm; slot 2 while
+                                        ; used).  Past the 1MB: a 2MB Next
 PAGE_LEVEL              equ 30          ; level_load.asm: level and city
                                         ; files (slot 6); pages 18-29 are
                                         ; the Layer 2 buffers

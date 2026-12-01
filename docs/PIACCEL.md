@@ -1,0 +1,225 @@
+# The Pi accelerator: the city's maths on a Raspberry Pi
+
+A Raspberry Pi Zero on the Next's accelerator header can read and write the Next's memory, NextRegs and CPU directly over the official Pi debug interface, with no Z80 code running. Z-Police uses it to hand the city's maths to the Pi: see [Z-Police's Pi accelerator](#z-polices-pi-accelerator) below (what's still to do is in [TODO.md](../TODO.md#pi-accelerator-2026-11-25)).
+
+The interface itself (from [Overview](#overview) to [Addresses](#addresses), [Limits](#limits) and [Using it from the Pi](#using-it-from-the-pi-python)) is copied from EliteNext's `PIRENDER.md`, where the same approach draws Elite's ships. `pi/piaccel/protocol.py`, `transport.py` and nexsim's `PiDebugSlave` are EliteNext's code.
+
+Sources: the official core's `pi_debug_control` (core 3.02.04 on, by David Saphier, in the ZX Spectrum Next FPGA tree under `cores/zxnext/src/device/pi_debug_control`, with a `readme.txt`), and [NextTang](https://github.com/jattree/NextTang), which carries the same logic and a Python client (`host/debug/nexttang_debug/protocol.py`) checked against it in simulation. Read from NextTang on 2026-11-23; check the official readme before relying on a detail.
+
+## Overview
+
+- The **Pi is the SPI master** and the FPGA is the slave. The Pi's own SPI0 pins are used, so Linux `spidev` works as is.
+- **SPI mode 0** (CPOL 0, CPHA 0), most significant bit first.
+- **One command is one chip select.** Every byte the Pi sends clocks one byte back. Raising chip select resets the slave's command state.
+- The Pi sends `00` whenever it has nothing to send (filler while reading). If the Pi loses sync the slave goes into an error state (status bit 0); dropping chip select and starting again clears the command state.
+- Main memory (SRAM) can be read and written **while the Z80 runs**. Banks 5 and 7 and the CPU registers need the CPU paused.
+
+## Pins and enabling it
+
+| Pi GPIO | SPI0 signal | Direction when the slave is on |
+|---|---|---|
+| 8 | CE0 | Pi to Next |
+| 9 | MISO | Next to Pi |
+| 10 | MOSI | Pi to Next |
+| 11 | SCLK | Pi to Next |
+
+NextReg `0xA0` (Pi peripheral enable):
+- bit 1: Pi SPI0 **slave**, the debug interface (the Pi is master).
+- bit 0: Pi SPI0 **master**, the older mode where the Next drives the Pi through ports `0xE7` / `0xEB`.
+
+The two modes use the same pins, so only one can be on; the slave takes priority. The Pi's UART (GPIO 14 / 15) is separate, so a NextPi / AlpineNext console over UART keeps working. Set bit 1 from the Z80 at start up (read NextReg `0xA0` first and keep its other bits), or by any other means that writes NextRegs.
+
+## Commands
+
+Every valid command byte has `A` as its upper nibble. `xx` is a filler byte the Pi sends (`00`); "junk" is a byte that comes back undefined.
+
+| Byte | Command | Pi sends | Reply | Needs |
+|---|---|---|---|---|
+| `A0` | NOP | `A0` | | |
+| `A1` | VERSION | `A1 xx xx xx` | byte 2: version in bits 7:4; byte 3: capabilities | |
+| `A2` | STATUS | `A2 xx xx xx` | byte 2: status; byte 3: hotkeys | |
+| `A3` | SYSTEM | `A3 bits` | | |
+| `A4` | CPU PAUSE | `A4` | poll STATUS until paused | |
+| `A5` | CPU RESUME | `A5` | cancels a pause or a step at once | |
+| `A6` | CPU STEP | `A6` | runs one instruction, then pauses (acts as PAUSE if not paused) | |
+| `A7` | SRAM READ | `A7 A20:16 A15:8 A7:0 L15:8 L7:0`, then `L + 1` fillers | byte 6 junk, data from byte 7 | |
+| `A8` | SRAM WRITE | `A8 A20:16 A15:8 A7:0 L15:8 L7:0 data...` | | |
+| `A9` | BRAM READ | `A9 A15:8 A7:0 L15:8 L7:0`, then `L + 1` fillers | byte 5 junk, data from byte 6 | CPU paused |
+| `AA` | BRAM WRITE | `AA A15:8 A7:0 L15:8 L7:0 data...` | | CPU paused |
+| `AB` | NEXTREG READ | `AB reg xx xx` | byte 3: value | |
+| `AC` | NEXTREG WRITE | `AC reg value xx` | | |
+| `AD` | CPU REG READ | `AD reg xx xx` | byte 3: value | CPU paused |
+| `AE` | CPU REG WRITE | `AE reg value xx` | | CPU paused |
+
+### Info bytes
+
+- **Version:** bits 7:4.
+- **Capabilities** (bit 7 to 0): tape hotkeys, CPU registers, BRAM (banks 5 / 7), pause / resume / step, SRAM, NextReg write, NextReg read, system. VERSION and STATUS are always there.
+- **Status** (bit 7 to 0): had reset, bus state (2 bits: `00` running, `01` stopping the CPU, `10` paused, `11` releasing for one step), DMA active (active low), CPU halted (active low), 0, 0, had error.
+- **Hotkeys:** `0 0 0 Q W E R T` (tape controls, pulsed).
+- **System bits** (`A3`): `01` soft reset, `02` hard reset, `04` DivMMC NMI, `08` Multiface NMI, `10` CTC channel 3 interrupt.
+
+### CPU register numbers (`AD` / `AE`)
+
+| Reg | No. | Reg | No. | Reg | No. |
+|---|---|---|---|---|---|
+| A | 00 | A' | 08 | IXH | 10 |
+| F | 01 | F' | 09 | IXL | 11 |
+| B | 02 | B' | 0A | IYH | 12 |
+| C | 03 | C' | 0B | IYL | 13 |
+| D | 04 | D' | 0C | SPH | 14 |
+| E | 05 | E' | 0D | SPL | 15 |
+| H | 06 | H' | 0E | PCH | 16 |
+| L | 07 | L' | 0F | PCL | 17 |
+| I | 18 | R | 19 | | |
+
+`1A` reads the CPU state: `0 0 IM1 IM0 0 HALT IFF2 IFF1`. `1B` writes HALT, IFF2 and IFF1 only. NextTang clears HALT when it sets PC, as JNext does, or the CPU stays parked on the HALT.
+
+## Addresses
+
+SRAM commands take a **21 bit physical address** (2 MB), not a Z80 address.
+
+- 8K page `p` is at `0x40000 + p * 0x2000` (16K bank `b` is at `0x40000 + b * 0x4000`).
+- To turn a Z80 address into a physical one, read the MMU slot's page from NextReg `0x50 + (addr >> 13)` with `AB`.
+- **Banks 5 and 7 are only in FPGA block RAM** (8K pages `0A`, `0B` and `0E`). An SRAM write to them doesn't reach what the Z80 or the ULA sees, and an SRAM read doesn't see what the Z80 wrote. Use the BRAM commands, with the CPU paused: address bit 15 = 0 is bank 5 (16K), 1 is bank 7 (8K); the address wraps at the bank's size. **For Z-Police this matters:** the resident page 11 (`PAGE_MAIN`: the camera, the trig, `htab`) is bank 5's second half, so the Pi can't read it while the game runs. The Z80 copies what the Pi needs into the mailbox instead.
+- **ROM (page `FF`) can't be reached.** NextTang reads it as `FF`.
+
+Z-Police's pages the Pi uses ([MEMORYMAP.md](../MEMORYMAP.md)):
+
+| What | 8K page | Physical |
+|---|---|---|
+| `city_col`, `city_map` (`PAGE_OCC1`) | 7 | `0x4E000` (`city_col`), `0x4F000` (`city_map`) |
+| Layer 2 buffer A (`L2_BANK_A`, 16K banks 9 to 11) | 18 to 23 | `0x64000` to `0x6FFFF`; the view (top 128 rows) to `0x6BFFF` |
+| Layer 2 buffer B (`L2_BANK_B`, 16K banks 12 to 14) | 24 to 29 | `0x70000` to `0x7BFFF`; the view to `0x77FFF` |
+| The mailbox (`PAGE_PIACCEL`, PI_ACCEL builds) | 96 | `0x100000` |
+
+Which buffer is drawn into changes each frame (`l2_flip`): read NextReg `0x13` (the one being drawn) with `AB` rather than assume.
+
+## Limits
+
+- **Speed.** NextTang runs it cleanly at up to 3 MHz SCLK (its slave is reached through an FPGA side master, not a real Pi). That's about 375 KB/s less 6 bytes a command. The top speed on a real Next with a real Pi is not known: measure it.
+- **Pausing stops only the CPU.** Video, sound, timers and the copper carry on, and an interrupt due during a pause is missed.
+- **Contention.** SRAM port C shares the memory with the CPU and the DMA. What it costs the Z80 at 28 MHz isn't known: measure it.
+- **Frame size.** NextTang splits transfers into 256 byte frames because of its UART link. Over SPI from a Pi the length field allows up to 65535 bytes in one command; `spidev`'s own buffer limit (4096 bytes by default, the `bufsiz` module parameter) is what to watch.
+
+## Using it from the Pi (Python)
+
+Enable SPI on the Pi (`dtparam=spi=on` in `config.txt`, giving `/dev/spidev0.0` for CE0). A transport is one `exchange` method ([pi/piaccel/transport.py](../pi/piaccel/transport.py)):
+
+```python
+import spidev
+
+class SpiTransport:
+    """One call is one chip select: send every byte, return every byte that came back."""
+
+    def __init__(self, bus=0, device=0, hz=3_000_000):
+        self.spi = spidev.SpiDev()
+        self.spi.open(bus, device)
+        self.spi.mode = 0
+        self.spi.max_speed_hz = hz
+
+    def exchange(self, sent: bytes) -> bytes:
+        return bytes(self.spi.xfer2(list(sent)))
+```
+
+Using [pi/piaccel/protocol.py](../pi/piaccel/protocol.py):
+
+```python
+from piaccel.protocol import PiDebug, page_address
+from piaccel.transport import SpiTransport
+
+debug = PiDebug(SpiTransport())
+print(debug.version())                                   # (version, capabilities)
+row = debug.read_sram(page_address(7, 0x1000), 64)       # city_map's first row
+shown = debug.nextreg(0x12)                              # the 16K bank on screen
+```
+
+Or by hand, a write of `data` at physical address `a`:
+
+```python
+n = len(data)
+spi.xfer2([0xA8, a >> 16 & 0x1F, a >> 8 & 0xFF, a & 0xFF, n >> 8, n & 0xFF, *data])
+```
+
+## Testing without hardware
+
+`nexsim.PiDebugSlave(cpu)` ([tools/nexsim.py](../tools/nexsim.py)) is the interface as the Pi sees it, with the same `exchange(bytes) -> bytes` shape as `SpiTransport`, so the Pi's code drives the emulator unchanged. It models what matters for the Next: off until NextReg `0xA0` bit 1, physical SRAM addresses, banks 5 and 7 out of reach of the SRAM commands (and only through BRAM while paused), the error bit. It doesn't stop the emulated CPU on PAUSE: it sets `paused`, which a test has to honour. (It caught the first bug: the Pi reading `htab` from bank 5 got zeros, as it would on the Next.)
+
+## Z-Police's Pi accelerator
+
+**What the Pi does:** the maths of the city view. From the camera (position, heading, pitch) and the city map, it works out every building face that shows, back to front as `draw_city` would, clipped to the view and projected to the screen, and which street cells have figures to draw. **What the Z80 still does:** everything else, including filling those polygons (`fill_poly`), the figures, the dots, the bullets and the HUD. The next step, the Pi filling the polygons itself into the Layer 2 buffer, is on the TODO list once the maths is proven on hardware.
+
+Without a Pi, or with one that stops answering, the Z80 draws the city itself (`draw_city`), so a PI_ACCEL build runs on any **2MB** Next. (The mailbox is page 96, past the 1MB of an unexpanded Next, because pages 0 to 95 are all in use. The .nex asks for 2MB.)
+
+| Part | Where |
+|---|---|
+| The Z80 side (build with `PI_ACCEL`) | [piaccel.asm](../piaccel.asm), in the resident page; the mailbox's header assembled into page 96 (`zpolice.asm`); `pi_begin` and `pi_draw_city` called from `main_loop` |
+| The Pi side | [pi/piaccel](../pi/piaccel): `protocol.py` (the commands), `transport.py` (spidev), `mailbox.py` (the layout), `city.py` (the maths), `accel.py` (the handshake), `__main__.py` |
+| Tests | [tests/test_piaccel.py](../tests/test_piaccel.py), on nexsim's slave, building `tests/pi.nex` |
+
+### Each frame
+
+1. `pi_begin` (`main_loop`, after the game logic, before the view is cleared): the Pi is used this frame if it has marked itself present and its status is ready. Command = wait, then the camera block (`cam_x` to `pitch`, 12 bytes), the trig (`sin_y`, `cos_y`, `sin_p`, `cos_p`), `htab` and the draw distance, FrameSeq + 1, then Command = draw.
+2. While the Z80 clears the view and draws the street dots, the Pi (polling the mailbox) sets status busy, reads the map's rows in view (and one each side) from page 7, works out the frame, writes the list, then DoneSeq = FrameSeq and status done (or error).
+3. `pi_draw_city` (in place of `draw_city`): waits for done or error with DoneSeq = FrameSeq, sets the status back to ready and draws the list: each polygon through `fill_poly`, each figure cell through `zombie_cell` and `human_cell`, in the list's order. Error: `draw_city`. No answer after `PI_WAIT_OUTER` x 65536 polls (about 1 s at 28 MHz): Command back to wait (so a Pi starting late doesn't), `draw_city`, and the Z80 draws for `PI_RETRY_FRAMES` (50) frames, or until a late answer comes in.
+
+The game logic doesn't run again until the list is drawn, so the map doesn't change under the Pi.
+
+### The mailbox (8K page 96, physical `0x100000`; in slot 2 while the Z80 uses it)
+
+| Offset | Field | Written by |
+|---|---|---|
+| 0 | `ZPPI` | assembled |
+| 4 | version (1) | assembled |
+| 5 | command: 0 draw, 1 wait (data not ready) | Z80 |
+| 6 | status: 0 ready, 1 busy, 2 done, 3 error | Pi (the Z80 sets it back to 0) |
+| 7 | FrameSeq | Z80 |
+| 8 | DoneSeq | Pi |
+| 9 | present (`P`) | Pi (cleared by `pi_init` at start-up) |
+| 10 | error code (1 internal, 2 bad mailbox, 3 list full) | Pi |
+| 11 | the draw distance in cells (`view_r`) | Z80, each frame |
+| 12 | `city_map` and `city_col`'s 8K page (7) | assembled |
+| 13, 15 | DW their offsets in it (`0x1000`, `0`) | assembled |
+| 17 to 22 | `GRID`, `VIEW_H`, `VIEW_CY`, `NEAR`, `VOID_CODE`, flags (bit 0: `SKY_IS_WALL`) | assembled |
+| 32 | the camera: `cam_x` (3), `cam_z` (3), `cam_y` (2), `yaw_frac`, `yaw`, `pitch_frac`, `pitch` | Z80, each frame |
+| 44 | `sin_y`, `cos_y`, `sin_p`, `cos_p` (S7.8, DW each) | Z80, each frame |
+| 52 | DW the list's length | Pi |
+| 54 | stats: DW ms, frames, errors, polygons | Pi |
+| 64 | `htab`: the 32 heights (DW each) | Z80, each frame |
+| 128 | the list, to the end of the page | Pi |
+
+The list is entries one after another, then 0. `n` (1 to 127) is a polygon: `n`, its colour, then `n` x (x, y), already clipped to the view. `0x80`, DW index is a cell with figures (map index `j * 64 + i`). [pi/piaccel/mailbox.py](../pi/piaccel/mailbox.py) has the same layout; `test_mailbox_layout_matches` checks the two agree.
+
+### The maths (`city.py`)
+
+It follows city.asm step by step, so the Z80 fills what it would have drawn itself:
+
+- **The order:** `draw_cells`' rows from the far edges inwards, the camera's row last, and the columns in each row the same way. A cell whose centre is surely out of view (`WALK_TRY`) is skipped, but the camera's column never is.
+- **A building:** out if the circle round it is wholly outside the view's sides (`draw_bld`'s first test). This isn't only a shortcut: looking straight along the grid, a face that touches the view only at a corner exactly on a side plane is left out by it, as on the Z80. The building fills its cell, with its height from `htab` (the perimeter wall's, with `SKY_IS_WALL`, the camera's). Its faces are those turned to the camera, less a side against a neighbour as tall or taller (`nb_cover`). The shading is the Z80's.
+- **A face:** outcodes against near (Z < 16), left, right, top and bottom. A face wholly outside one plane is dropped; otherwise it's clipped against the planes it crosses (Sutherland-Hodgman, each new corner put exactly on its plane) and projected: `x = 128 + 128 X / Z`, `y = 64 - 128 Y / Z`, rounded and kept on screen.
+- **The numbers:** floating point, from the Z80's own inputs: the camera's whole world units (as city.asm uses `cam_x + 1`) and its S7.8 sines and cosines. So the two can differ only by the Z80's fixed point rounding.
+
+### Proven so far (in the emulator)
+
+`tests/test_piaccel.py` runs the render test's ten views on the PI_ACCEL build with `pi/piaccel` attached to nexsim's slave. Every frame is the Pi's (`draw_city` never runs), and every picture is the Z80's own (`tests/ref/render.ref`) but for edges a pixel out where floating point and fixed point round differently:
+
+| View | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Pixels differing (of 32,768) | 25 | 130 | 191 | 83 | 440 | 416 | 0 | 0 | 202 | 580 |
+| Of those, not on an edge | 0 | 0 | 0 | 0 | 12 | 4 | 0 | 0 | 0 | 0 |
+
+The few off an edge (views 4 and 5, pitched) are where a face is clipped at the screen's right side: the Z80 clips those in 2D from rounded screen corners (`CLIP_2D`), the Pi in 3D, and the two place the edge 1 to 3 pixels apart. The test fails if a view differs by more than 2.5%, or has more than 32 pixels differing off the edges.
+
+Also tested: with no Pi the build draws the reference byte for byte, at about 140 T a frame more (`pi_begin`'s check). A Pi that stops answering is timed out once, the Z80 draws, and the Pi is used again after 50 frames. A bad mailbox gets status error with DoneSeq set, so the Z80 isn't left waiting. The plain build (no `PI_ACCEL`) is byte for byte what it was.
+
+**The Z80's frame time** (the Pi's own time not counted) falls from 17.9 M T to 10.8 M T over the ten views (-40%). Two views are slower, 6 and 7 (+3% and +17%): the Pi's list is drawn the painter's way, every face in full, where the Z80's own path culls buildings hidden behind nearer ones (`OCCLUSION_CULL`). The Pi could drop those faces before sending them (TODO).
+
+### Running it
+
+1. Build with `PI_ACCEL` (`build.bat pi`, or uncomment it in `zpolice.asm`, or `sjasmplus -DPI_ACCEL`), on core 3.02.04 or later, for a 2MB Next.
+2. On the Pi: `dtparam=spi=on` in `config.txt`, `apt install python3-spidev`, copy the `pi` folder over, then from inside it run `python3 -m piaccel` (`--hz` for the SPI clock). It waits for the game, marks itself present and prints its frame times every 50 frames.
+3. Start the game. The Pi or the game can start first.
+
+Or the C version (faster on a Pi Zero), in `pi/c` (step by step, from the Next's SD card to AlpineNext, compiled on the Pi: [PI_HOWTO.md](PI_HOWTO.md)): copy that folder over, `make` (gcc), then `./piaccel` (the same `--hz`, `--bus`, `--device` and `--quiet`). It's a straight port of the Python: the same handshake and the same maths in double precision, built without fused multiply-add (`-ffp-contract=off`) so its lists are byte for byte the Python's. `tests/test_piaccel.py` builds it with gcc on the PC (with SSE doubles) and runs it on the ten views through a pipe (`./piaccel --pipe`: its SPI exchanges over stdin / stdout to nexsim's slave), checking every list against the Python's (`test_c_draws_as_the_python`), and a bad mailbox (`test_c_bad_mailbox`); 500 random cameras on a random map gave the same lists too.
+
+The Python runs as is on the Pi and in the tests. It hasn't run on a real Next and Pi yet: the SPI clock, what the Pi's reads cost the Z80, and the Pi Zero's time per frame are still to be measured (TODO.md). On this PC the Python takes about 1 ms a frame; a Pi Zero is much slower.

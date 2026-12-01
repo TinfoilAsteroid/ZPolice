@@ -1,0 +1,89 @@
+"""The mailbox the Z80 and the Pi share: 8K page MAILBOX_PAGE (PAGE_PIACCEL), the same layout as piaccel.asm
+(tests/test_piaccel.py checks they agree). Each byte has one writer, noted below.
+
+The handshake, one frame at a time:
+  Z80  Command = WAIT, the camera block, the heights, the draw distance, FrameSeq + 1, then Command = DRAW
+       (pi_begin)
+  Pi   on Status READY, Command DRAW and a new FrameSeq: Status = BUSY, reads the city map's rows in view, writes
+       the list (from LIST), then DoneSeq = FrameSeq and Status = DONE (or ERROR)
+The Pi can't read banks 5 and 7 (block RAM, not SRAM), so what it needs from the resident page 11 (the camera, the
+trig, htab) the Z80 copies here.
+  Z80  on DONE / ERROR with DoneSeq = FrameSeq: Status = READY, then draws the list (pi_draw_city)
+"""
+import struct
+
+MAILBOX_PAGE = 96                   # PAGE_PIACCEL
+MAGIC = b"ZPPI"
+VERSION = 1
+
+MAGIC_AT = 0            # assembled
+VERSION_AT = 4          # assembled
+COMMAND = 5             # Z80
+STATUS = 6              # Pi (the Z80 sets it back to READY)
+FRAME_SEQ = 7           # Z80
+DONE_SEQ = 8            # Pi
+PRESENT = 9             # Pi (cleared by pi_init)
+ERROR = 10              # Pi
+VIEW_R = 11             # Z80, each frame: the draw distance in cells
+MAP_PAGE = 12           # assembled: city_map and city_col's 8K page
+MAP_AT = 13             # DW city_map's offset in it
+COL_AT = 15             # DW city_col's
+GRID = 17               # assembled: the constants the maths needs
+VIEW_H = 18
+VIEW_CY = 19
+NEAR = 20
+VOID = 21
+FLAGS = 22
+CAMERA = 32             # Z80, each frame: cam_x (3), cam_z (3), cam_y (2), yaw_frac, yaw, pitch_frac, pitch
+TRIG = 44               # Z80, each frame: sin_y, cos_y, sin_p, cos_p, S7.8
+LIST_LEN = 52           # Pi: DW the list's bytes, its end mark included
+STATS = 54              # Pi: DW ms, DW frames, DW errors, DW polygons
+HTAB = 64               # Z80, each frame: htab, the 32 building heights (bank 5, where it is, is out of the Pi's reach)
+LIST = 128              # Pi: the list, to the end of the page
+SIZE = 0x2000
+HEADER = 128            # the bytes read each poll
+
+CMD_DRAW = 0
+CMD_WAIT = 1
+ST_READY = 0
+ST_BUSY = 1
+ST_DONE = 2
+ST_ERROR = 3
+PRESENT_MARK = ord("P")
+FLAG_WALL = 1           # SKY_IS_WALL
+
+LIST_END = 0            # the list's entries: n (1..127) a polygon (n, colour, n x (x, y)),
+LIST_FIG = 0x80         # LIST_FIG, DW map index: a cell with figures, LIST_END
+
+ERR_INTERNAL = 1        # ERROR's codes: the maths failed,
+ERR_BAD_MAILBOX = 2     #   a value out of range,
+ERR_LIST_FULL = 3       #   the list doesn't fit the page
+
+
+def s16(v):
+    return v - 0x10000 if v & 0x8000 else v
+
+
+class Header:
+    """the mailbox's first HEADER bytes, as read"""
+
+    def __init__(self, raw):
+        r = self.raw = bytes(raw)
+        self.magic = r[MAGIC_AT:MAGIC_AT + 4]
+        self.version = r[VERSION_AT]
+        self.command, self.status, self.frame_seq, self.done_seq = r[COMMAND], r[STATUS], r[FRAME_SEQ], r[DONE_SEQ]
+        self.present, self.error, self.view_r = r[PRESENT], r[ERROR], r[VIEW_R]
+        self.map_page = r[MAP_PAGE]
+        self.map_at, self.col_at = struct.unpack_from("<HH", r, MAP_AT)
+        self.grid, self.view_h, self.view_cy, self.near, self.void, self.flags = r[GRID:FLAGS + 1]
+        c = r[CAMERA:CAMERA + 12]
+        self.cam_x = c[0] | c[1] << 8 | c[2] << 16          # world units * 256
+        self.cam_z = c[3] | c[4] << 8 | c[5] << 16
+        self.cam_y = s16(c[6] | c[7] << 8)
+        self.yaw, self.pitch = c[9], c[11] - 256 if c[11] & 0x80 else c[11]
+        self.sin_y, self.cos_y, self.sin_p, self.cos_p = (s16(v) for v in struct.unpack_from("<4H", r, TRIG))
+        self.htab = [s16(v) for v in struct.unpack_from("<32H", r, HTAB)]
+
+    @property
+    def valid(self):
+        return self.magic == MAGIC and self.version == VERSION

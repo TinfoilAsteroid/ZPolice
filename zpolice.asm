@@ -38,10 +38,37 @@
 
         DEVICE ZXSPECTRUMNEXT
         SLDOPT COMMENT WPMEM, LOGPOINT, ASSERTION
+; The build's files: its .nex (SAVENEX, at the end) and CSpect's map, named
+; by the build (build.bat makes the three game builds each time):
+;   zpolice       the normal build (CSpect)
+;   zpolice_hw    REAL_HARDWARE: DMA+, core 3.03.00
+;   zpolice_pihw  REAL_HARDWARE and PI_ACCEL: DMA+ and the Pi accelerator
+;   zpolice_pi    PI_ACCEL only
+; and release_tmp/zpolice (RELEASE), tests/hw and tests/pi (the tests' own)
     IFDEF RELEASE
         CSPECTMAP "release_tmp/zpolice.map"
     ELSE
+     IFDEF TEST_HW
+        CSPECTMAP "tests/hw.map"          ; (tests/test_hardware.py's build)
+     ELSE
+      IFDEF TEST_PI
+        CSPECTMAP "tests/pi.map"          ; (tests/test_piaccel.py's build)
+      ELSE
+       IFDEF REAL_HARDWARE
+        IFDEF PI_ACCEL
+        CSPECTMAP "zpolice_pihw.map"
+        ELSE
+        CSPECTMAP "zpolice_hw.map"
+        ENDIF
+       ELSE
+        IFDEF PI_ACCEL
+        CSPECTMAP "zpolice_pi.map"
+        ELSE
         CSPECTMAP zpolice.map
+        ENDIF
+       ENDIF
+      ENDIF
+     ENDIF
     ENDIF
         OPT --zxnext=cspect --syntax=a --reversepop
 ;------------------------------------------------------------------------------
@@ -114,6 +141,17 @@
 ; 3D as before.  Comment it out to clip every face in 3D.
 ; Command line: -DCLIP_2D
         DEFINE CLIP_2D
+
+; PI_ACCEL: a Raspberry Pi on the accelerator header does the city's maths
+; (which building faces show, clipped and projected to the screen) over the
+; Pi debug interface (core 3.02.04 on); the Z80 only fills the polygons and
+; draws the figures (piaccel.asm, pi/piaccel, docs/PIACCEL.md).  With no Pi
+; the Z80 draws the city as without it.  Its mailbox is page 96, so the
+; .nex asks for a 2MB Next.  Command line: -DPI_ACCEL (build.bat pi)
+        ;DEFINE PI_ACCEL
+    IFDEF PI_ACCEL
+        DISPLAY "PI_ACCEL set: the city's maths on a Pi when there is one (2MB Next)"
+    ENDIF
 
     IFDEF RELEASE
       IFDEF DRAW_FPS
@@ -968,6 +1006,9 @@ start:
         nextreg L320_MMU,PAGE_L320      ; the fonts' files, if any (layer2-
         call fonts_load                 ; 320x256.asm; after the seed: R
         nextreg OCC_MMU,PAGE_OCC0       ; counts the code before it)
+    IFDEF PI_ACCEL
+        call pi_init                    ; the Pi debug interface on, no Pi
+    ENDIF                               ; yet (piaccel.asm)
         nextreg CODE_MMU,PAGE_INPUT     ; the extended keys only in their own
         call kbd_double_on              ; banks (BREAK, the pause key, not
                                         ; also CAPS SHIFT + SPACE, fire)
@@ -1195,6 +1236,9 @@ main_loop:
         nextreg LOGIC_MMU,PAGE_LEVELEND ; the last wave wiped out: level
         jp level_complete_screen        ; complete (levelend.asm) -> next_level
 .go:
+    IFDEF PI_ACCEL
+        call pi_begin                   ; the view's maths to the Pi, if it's
+    ENDIF                               ; there (piaccel.asm)
         call map_shadow
     IFDEF DRAW_FPS
         call vtick
@@ -1209,7 +1253,11 @@ main_loop:
     IFDEF DRAW_FPS
         call vtick
     ENDIF
+    IFDEF PI_ACCEL
+        call pi_draw_city               ; the Pi's polygons, or draw_city
+    ELSE
         call draw_city                  ; also calls vtick once per building
+    ENDIF
         call draw_bullets               ; machine gun tracers
         call draw_particles             ; zombie bursts
         call draw_bolt                  ; the devil's lightning (city2.asm)
@@ -2698,6 +2746,10 @@ fps_count:  db 0
 fps_value:  db 0
 
 
+    IFDEF PI_ACCEL
+        INCLUDE "piaccel.asm"           ; the Pi accelerator's Z80 side
+    ENDIF
+
             ds 256                      ; stack (must stay resident)
 stack_top:
 
@@ -2850,6 +2902,26 @@ city_map:   ds GRID*GRID                ; each cell's code and marks
         INCLUDE "sprite_data.asm"
         DISPLAY "Spr bank 0 end:",/A,$
 
+    IFDEF PI_ACCEL
+; The Pi accelerator's mailbox (piaccel.asm): its header, assembled into
+; page 96 (so the .nex asks for 2MB), mapped into slot 2 while it's used
+        MMU OCC_SLOT e, PAGE_PIACCEL, PI_MB
+        ORG PI_MB
+pi_mailbox:
+        db "ZPPI", PI_VERSION, PI_CMD_WAIT, PI_ST_READY, 0, 0, 0, 0, VIEW_R
+        db PAGE_OCC1
+        dw city_map - TABLES_ADDR, city_col - TABLES_ADDR
+        IFDEF SKY_IS_WALL
+        db GRID, VIEW_H, VIEW_CY, NEAR, VOID_CODE, PI_FLAG_WALL
+        ELSE
+        db GRID, VIEW_H, VIEW_CY, NEAR, VOID_CODE, 0
+        ENDIF
+        ds PIMB_LIST - ($ - pi_mailbox), 0
+        db PI_LIST_END
+        ASSERT pi_mailbox + PIMB_FLAGS + 1 <= pi_mailbox + PIMB_CAMERA
+        ASSERT city_map - TABLES_ADDR < MEMBANK_SIZE && city_col - TABLES_ADDR < MEMBANK_SIZE
+    ENDIF
+
 ;------------------------------------------------------------------------------
     IFDEF RELEASE
         SAVENEX OPEN "release_tmp/zpolice.nex", boot, boot_stack
@@ -2857,7 +2929,23 @@ city_map:   ds GRID*GRID                ; each cell's code and marks
       IFDEF TEST_HW                     ; (tests/test_hardware.py's build)
         SAVENEX OPEN "tests/hw.nex", boot, boot_stack
       ELSE
+       IFDEF TEST_PI                    ; (tests/test_piaccel.py's build)
+        SAVENEX OPEN "tests/pi.nex", boot, boot_stack
+       ELSE
+        IFDEF REAL_HARDWARE             ; (the names: see CSPECTMAP, at the top)
+         IFDEF PI_ACCEL
+        SAVENEX OPEN "zpolice_pihw.nex", boot, boot_stack
+         ELSE
+        SAVENEX OPEN "zpolice_hw.nex", boot, boot_stack
+         ENDIF
+        ELSE
+         IFDEF PI_ACCEL
+        SAVENEX OPEN "zpolice_pi.nex", boot, boot_stack
+         ELSE
         SAVENEX OPEN "zpolice.nex", boot, boot_stack
+         ENDIF
+        ENDIF
+       ENDIF
       ENDIF
     ENDIF
     IFDEF REAL_HARDWARE
@@ -2865,6 +2953,10 @@ city_map:   ds GRID*GRID                ; each cell's code and marks
     ELSE
         SAVENEX CORE 3,0,0
     ENDIF
+    IFDEF PI_ACCEL
+        SAVENEX CFG 0,0,0,1               ; (2MB: the mailbox, page 96)
+    ELSE
         SAVENEX CFG 0
+    ENDIF
         SAVENEX AUTO
         SAVENEX CLOSE

@@ -1,3 +1,12 @@
 __pycache__/
 tests/hw.nex
 tests/hw.sym
+tests/pi.nex
+tests/pi.sym
+tests/pi.map
+tests/hw.map
+
+# the C Pi accelerator, built (pi/c, tests)
+pi/c/piaccel
+pi/c/*.exe
+tests/piaccel_c.exe

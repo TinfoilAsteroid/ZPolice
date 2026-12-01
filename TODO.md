@@ -115,6 +115,72 @@ All the screens outside the game are done (DONE.md). Maybe still:
 - The load-out: red (`SCR_BAD`, a weapon that can't go in the slot) is
   hard to read on the dark blue: maybe a lighter red.
 
+## Pi accelerator (2026-11-25)
+
+`PI_ACCEL` (`build.bat pi`): a Raspberry Pi on the accelerator header does
+the city's maths, the Z80 fills the polygons it sends back. Built after
+EliteNext's Pi renderer; see docs/PIACCEL.md. Proven in the emulator only
+(tests/test_piaccel.py: the ten render views as the Z80 draws them, but for
+edges a pixel out).
+
+- [ ] On hardware: a 2MB Next (core 3.02.04 on) with a Pi Zero running
+  `python3 -m piaccel`. Check the handshake, then measure: the SPI clock
+  that works, the Pi's time a frame in Python, and what its reads and
+  writes cost the Z80 (SRAM contention).
+- [ ] **Deploy and start the Pi's code from the Next** (2026-11-25), so
+  there's no setting up by hand (now: copy `pi/` over, run
+  `python3 -m piaccel`). The Pi debug link can't do it: the Pi is its
+  master, and nothing runs on the Pi until its program does. So use the
+  Pi's UART (separate from the SPI pins, it stays usable) and AlpineNext's
+  shell on it (AlpineNext replaced NextPi; by hand it's docs/PI_HOWTO.md):
+  - build the Pi's code into one file in ZPDATA (`build.bat`: `pi/c`'s
+    source, or the program built for the Pi, with a version stamp);
+  - at start-up: look for the Pi on the UART (a short time out: no Pi, carry
+    on as now, the Z80 draws), check the version already on it, and if it
+    differs stream the file across (as `.p3` does: base64 to `/ram`, or
+    XMODEM as `.xsend`, with a checksum), unpack it (and `make` it, if it's
+    the source), and start `piaccel` in the background (as `.p3 -c`); then
+    wait for it to mark itself present in the mailbox;
+  - where: either a **preload program** (a small .nex or dot command run
+    first, which then chains the game; nothing of it stays in memory), or
+    **in the game**, the loader and the file's buffer in a page of their
+    own, now that 2MB is assumed (the file streamed from SD in pieces, or
+    held whole in a page or two);
+  - the Pi's own set-up the Next can't do for it over a console, or only
+    with a reboot (20-30 s) and a network: the compiler (`apk add
+    build-base linux-headers`, the card made writable first), SPI on.
+    Decide: once by hand (docs/PI_HOWTO.md), or ship the program already
+    built for the Pi so no compiler is needed there;
+  - first check on hardware: AlpineNext's shell over the UART (`.p3`'s
+    handshake, login, prompt, echo), its UART speed, and how long a Pi
+    Zero takes to boot and answer;
+  - a model of the Pi's UART console in tools/nexsim.py, for the tests (the
+    handshake, the time out with no Pi, the transfer, a version already
+    there).
+- [ ] The Pi draws the fills: the next step once the maths is proven on
+  hardware. The Pi writes each polygon's spans straight into the Layer 2
+  buffer being drawn (NextReg $13), as EliteNext's Pi renderer writes its
+  runs of pixels, and the Z80 only waits. The figures are drawn in the
+  painter's order between the buildings, so either the Pi draws them too
+  (it would need their graphics and their projection), or it hands back
+  the list split at each figure cell, or it keeps a depth per pixel the
+  Z80's figures are tested against.
+- [ ] Occlusion on the Pi: drop the faces hidden behind nearer buildings
+  before sending them. The Z80 fills every face it's sent, the painter's
+  way, where its own path culls hidden buildings (`OCCLUSION_CULL`):
+  views 6 and 7 are 3% and 17% slower on the Z80 with the Pi than without.
+- [x] (2026-11-26) The C version, `pi/c` (`make`, `./piaccel`): its lists
+  byte for byte the Python's (tests/test_piaccel.py). Measure it on the Pi
+  Zero against the Python.
+- [ ] Speed on the Pi: read `city_col` only when it changes (a level's start, a
+  building brought down); read only the cells in view, not whole rows.
+- [ ] The Pi's own sines and cosines and the camera's fraction, for a more
+  exact picture than the Z80's (now it takes the Z80's, to match it).
+- [ ] A 1MB Next: the mailbox is page 96, past 1MB, as pages 0-95 are all
+  used. One of the figures' pages could be given up for it.
+- [ ] CSpect: try the PI_ACCEL build there (no Pi: the Z80 draws), with
+  2MB.
+
 ## Projection optimisation (2026-11-07, to review)
 
 Transforming and projecting building corners is about 27% of a frame, spread
@@ -251,7 +317,7 @@ Real hardware renders faster than the emulator. Re-balancing for it is
 then one constant: `ASSUMED_FPS`.
 
 ### Still open from §1-§4 (the done parts: DONE.md)
-- [ ] The VTOL's collision isn't sub-stepped: at `DT_MAX` a boosted move
+- [X] The VTOL's collision isn't sub-stepped: at `DT_MAX` a boosted move
   is 125 units, under half a cell, so it can't pass through a building.
   Only needed if `DT_MAX` or the speeds go up.
 - [ ] The rounds' performance ideas (§3, Rounds): tile-crossing tests,

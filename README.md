@@ -25,19 +25,26 @@ Requirements: sjasmplus 1.20+ (built with Z80N support) and Python 3. To run
 it, use CSpect or real Next hardware.
 
 ```
-build.bat          # gengraphics.py, gentables.py -> the generated tables and ZPDATA/, then sjasmplus -> zpolice.nex, then the tests
+build.bat          # gengraphics.py, gentables.py -> the generated tables and ZPDATA/, then sjasmplus -> zpolice.nex
 build.bat run      # ...and launch CSpect, with sound
 build.bat run mute # ...and launch CSpect with the sound off (CSpect's -sound)
-build.bat notest   # ...without the regression tests (also: build.bat run notest)
+build.bat test     # ...then the regression tests (also: build.bat run test)
 build.bat release  # ...then the release build, in release/ (also: build.bat release run)
 build.bat hardware # ...for a real Next, with DMA+ (also: build.bat release hardware)
+build.bat pi       # ...with the Pi accelerator (PI_ACCEL, docs/PIACCEL.md): a 2MB Next
 ```
 
 Every build without `release` is also bundled into `debug/`, the way
-`release/` is (`tools/make_release.py debug`): `zpolice.nex` with its
-`zpolice.map` and `zpolice.sym` (CSpect's debugger), `ZPDATA/` (the files
-the game reads) and `MANUAL.txt`. Copy the folder to an SD card to try a
-debug build on a Next.
+`release/` is (`tools/make_release.py debug`): the game with its `.map` and
+`.sym` (CSpect's debugger), `ZPDATA/` (the files the game reads) and
+`MANUAL.txt`. Copy the folder to an SD card to try a debug build on a Next.
+The game is named by the build: `zpolice` (the normal build), `zpolice_hw`
+(`hardware`), `zpolice_pi` (`pi`) or `zpolice_pihw` (both), each with its own
+`.nex`, `.map`, `.sym` and `.txt`.
+
+Both `debug/` and `release/` also get `pi/`, the Pi accelerator's C program:
+`pi/piaccel.sh` (its source in one script, the file to send to the Pi with
+`.p3`) and `pi/c/` (the source files). See `docs/PI_HOWTO.md`.
 
 **Hardware build:** `build.bat hardware` assembles with `-DREAL_HARDWARE`, which
 lets the DMA routines use DMA+ (the zxnDDMA, the blitter in core 3.03.00:
@@ -110,7 +117,7 @@ testing, whatever `zpolice.asm` has set: `DEBUG_KILLALL`, `DEBUG_LOADOUT`,
 
 `tests/release_check.py` then starts the game in `release/` on the emulator
 and checks a new game has no extras and keys 0, 9 and 8 do nothing. If it
-fails, `release/` is removed. `notest` skips the regression tests, not this.
+fails, `release/` is removed. It runs with or without `test` (which adds the regression tests).
 
 A failing test stops the build before CSpect is launched (see "Regression
 tests").
@@ -3597,8 +3604,8 @@ in step with `zpolice.asm`.
 
 `tests/` holds the regression suite: Python scripts that run the built
 `zpolice.nex` on the emulator (`tools/nexsim.py`) and check what it does.
-`build.bat` runs them all after assembling (about 40 seconds; `notest`
-skips them), and stops if one fails.
+`build.bat test` runs them all after assembling (about 40 seconds; without
+`test` they're skipped), and stops if one fails.
 
 ```
 python tests/run_tests.py             # all of them, at the same time
