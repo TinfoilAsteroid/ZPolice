@@ -1,9 +1,15 @@
-/* ./piaccel [--hz 3000000] [--bus 0] [--device 0] [--quiet]
+/* ./piaccel [--hz 4000000] [--bus 0] [--device 0] [--quiet] [--no-cull] [--fill] [--grey-roofs] [--z80-trig]
  *     On the Pi: waits for Z-Police (a PI_ACCEL build) to start, marks itself present in the mailbox and does each
- *     frame's city maths, as python3 -m piaccel does.  Needs SPI on (dtparam=spi=on).
+ *     frame's maths and occlusion: the list the Z80 draws has only the polygons that show and the figures not
+ *     wholly hidden.  --hz: the SPI clock (4 MHz by default: the fastest found reliable on a real Next; the Pi
+ *     gives the nearest it can at or below it); --no-cull: the whole list (as python3 -m piaccel); --fill: the Pi
+ *     draws the whole view itself and sends it in one pass (32K a frame: a fast link only); --grey-roofs (with
+ *     --fill): the roofs grey, to show it's the Pi drawing; --z80-trig: the Z80's sines and cosines and whole
+ *     world units (the picture the Z80's own, for the tests) rather than the Pi's own from the fractional heading
+ *     and pitch.
  * ./piaccel --pipe
  *     For the tests: the transport over stdin / stdout (pipe.c), one poll for each "P" line read, its result
- *     written as "R <result> <frames> <errors> <ms> <polygons>"; log lines as "L <text>"; "Q" ends it. */
+ *     written as "R result|frames|errors|ms|polygons|figures|redrawn"; log lines as "L <text>"; "Q" ends it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +20,7 @@
 
 #include "piaccel.h"
 
-static int quiet, piped;
+static int quiet, piped, fill, no_cull, grey_roofs, z80_trig;
 
 static void log_line(const char *text)
 {
@@ -41,6 +47,10 @@ static int run_pipe(void)
     PiDebug d = {pipe_open(), 0, 0};
     PiAccel a;
     accel_init(&a, &d, log_line);
+    a.fill = fill;
+    a.cull = !no_cull;
+    a.grey_roofs = grey_roofs;
+    a.own_trig = !z80_trig;
     char line[64];
     while (fgets(line, sizeof line, stdin)) {
         if (line[0] == 'Q')
@@ -48,7 +58,8 @@ static int run_pipe(void)
         if (line[0] != 'P')
             continue;
         PollResult r = accel_poll(&a);
-        printf("R %s|%lu|%lu|%.3f|%d\n", poll_name(r), a.frames, a.errors, a.last_ms, a.last_polys);
+        printf("R %s|%lu|%lu|%.3f|%d|%d|%d\n", poll_name(r), a.frames, a.errors, a.last_ms, a.last_polys,
+               a.last_figs, a.last_redo);
         fflush(stdout);
         if (r == P_LINK)
             return 1;
@@ -58,7 +69,7 @@ static int run_pipe(void)
 
 int main(int argc, char **argv)
 {
-    long hz = 3000000;
+    long hz = 4000000;                   /* (the fastest found reliable on a real Next, 2026-12) */
     int bus = 0, device = 0;
     for (int k = 1; k < argc; k++) {
         if (!strcmp(argv[k], "--hz") && k + 1 < argc)
@@ -71,8 +82,22 @@ int main(int argc, char **argv)
             quiet = 1;
         else if (!strcmp(argv[k], "--pipe"))
             piped = 1;
+        else if (!strcmp(argv[k], "--fill"))
+            fill = 1;
+        else if (!strcmp(argv[k], "--no-fill"))
+            fill = 0;                    /* (the default now) */
+        else if (!strcmp(argv[k], "--no-cull"))
+            no_cull = 1;
+        else if (!strcmp(argv[k], "--grey-roofs"))
+            grey_roofs = 1;
+        else if (!strcmp(argv[k], "--true-roofs"))
+            grey_roofs = 0;
+        else if (!strcmp(argv[k], "--z80-trig"))
+            z80_trig = 1;
         else {
-            fprintf(stderr, "usage: %s [--hz N] [--bus N] [--device N] [--quiet] | --pipe\n", argv[0]);
+            fprintf(stderr, "usage: %s [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--fill] [--grey-roofs] "
+                    "[--z80-trig] "
+                    "[--pipe]\n", argv[0]);
             return 2;
         }
     }
@@ -111,6 +136,10 @@ int main(int argc, char **argv)
     }
     PiAccel a;
     accel_init(&a, &d, log_line);
+    a.fill = fill;
+    a.cull = !no_cull;
+    a.grey_roofs = grey_roofs;
+    a.own_trig = !z80_trig;
     PollResult last = P_LINK;
     for (;;) {
         PollResult r = accel_poll(&a);
@@ -124,8 +153,9 @@ int main(int argc, char **argv)
         }
         last = r;
         if (r == P_DONE && a.frames % 50 == 0 && !quiet) {
-            printf("%lu frames, last %.1f ms, %d polygons, %lu errors\n", a.frames, a.last_ms, a.last_polys,
-                   a.errors);
+            printf("%lu frames, last %.1f ms (maths %.1f, sending the view %.1f), %d polygons, %d figure "
+                   "cells and %d polygons for the Z80, %lu errors\n", a.frames, a.last_ms, a.t_maths,
+                   a.t_send, a.last_polys, a.last_figs, a.last_redo, a.errors);
             fflush(stdout);
         }
         if (r == P_IDLE)

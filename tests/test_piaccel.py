@@ -82,9 +82,9 @@ class PiC:
     """pi/c's program (piaccel --pipe) in place of PiAccel: each poll() a "P" line to it, its exchanges answered
     by the slave, its result back. The same frames, errors, last_ms, last_polys"""
 
-    def __init__(self, slave, log=None):
+    def __init__(self, slave, log=None, args=()):
         self.slave, self.logf = slave, log
-        self.proc = subprocess.Popen([build_c(), "--pipe"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.proc = subprocess.Popen([build_c(), "--pipe", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, bufsize=1)
         self.frames = self.errors = self.last_polys = 0
         self.last_ms = 0.0
@@ -103,9 +103,10 @@ class PiC:
                 if self.logf:
                     self.logf(line[2:])
             elif line.startswith("R "):
-                what, frames, errors, ms, polys = line[2:].split("|")
+                what, frames, errors, ms, polys, figs, redo = line[2:].split("|")
                 self.frames, self.errors, self.last_ms, self.last_polys = int(frames), int(errors), float(ms), \
                     int(polys)
+                self.last_figs, self.last_redo = int(figs), int(redo)
                 return what
 
     def close(self):
@@ -122,11 +123,11 @@ class Pi:
     leaves the mailbox unread (a Pi that has stopped). c: pi/c's program instead of the Python, each of its lists
     checked byte for byte against the Python's for the same mailbox (self.same counts them)"""
 
-    def __init__(self, cpu, c=False):
+    def __init__(self, cpu, c=False, args=()):
         self.cpu = cpu
         slave = nexsim.PiDebugSlave(cpu)
-        self.accel = PiC(slave, log=self.logged) if c else PiAccel(PiDebug(slave), log=self.logged)
-        self.py = PiAccel(PiDebug(nexsim.PiDebugSlave(cpu))) if c else None
+        self.accel = PiC(slave, log=self.logged, args=args) if c else PiAccel(PiDebug(slave), log=self.logged)
+        self.py = PiAccel(PiDebug(nexsim.PiDebugSlave(cpu))) if c and "--no-cull" in args else None
         self.same = 0
         self.answer = True
         self.log = []
@@ -176,38 +177,43 @@ def ref():
         return pickle.load(f)
 
 
-def views(attach, after_start=None, c=False):
+def views(attach, after_start=None, c=False, args=()):
     """the render test's views on the PI_ACCEL build: (pictures, T-states, the Pi or None, draw_city calls a view,
     the frames the Pi did: pi_frames)"""
     sym = zp.sym
     with zp.SD() as sd:
         cpu = zp.machine(sd)
-        pi = Pi(cpu, c) if attach else None
+        pi = Pi(cpu, c, args) if attach else None
         calls = [0]
         zp.start_game(cpu)
         if after_start:
             after_start(cpu, pi)
         flips = []
         cpu.on_flip = lambda b: flips.append(1)
-        dc = sym["draw_city"]
-        pics, times, z80 = [], [], []
+        dc, fp = sym["draw_city"], sym["fill_poly"]
+        pics, times, z80, fills = [], [], [], []
         for x, z, h, yaw, pitch in tr.VIEWS:
             zp.set_camera(cpu, x << 16 | 0x8000, z << 16 | 0x8000, h, yaw, pitch)
             f0 = len(flips)
             while len(flips) < f0 + 1:
                 cpu.stepi()
-            t0, calls[0] = cpu.t, 0
+            t0, calls[0], nf = cpu.t, 0, 0
             while len(flips) < f0 + 2:
                 if cpu.pc == dc:
                     calls[0] += 1
+                elif cpu.pc == fp:
+                    nf += 1
                 cpu.stepi()
             times.append(cpu.t - t0)
             z80.append(calls[0])
+            fills.append(nf)
             shown = cpu.nextreg.get(0x12, 0) * 2
             pics.append(b"".join(bytes(cpu.page(shown + i)) for i in range(4)))
         done = cpu.rd(sym["pi_frames"]) | cpu.rd(sym["pi_frames"] + 1) << 8
-        if pi and c:
-            pi.accel.close()
+        if pi:
+            pi.fills = fills
+            if c:
+                pi.accel.close()
         return pics, times, pi, z80, done
 
 
@@ -226,6 +232,11 @@ def test_mailbox_layout_matches():
                  "PIMB_HTAB": mb.HTAB, "PIMB_GRID": mb.GRID,
                  "PIMB_VIEW_H": mb.VIEW_H, "PIMB_VIEW_CY": mb.VIEW_CY, "PIMB_NEAR": mb.NEAR, "PIMB_VOID": mb.VOID,
                  "PIMB_FLAGS": mb.FLAGS, "PIMB_CAMERA": mb.CAMERA, "PIMB_TRIG": mb.TRIG,
+                 "PIMB_HORIZON": mb.HORIZON, "PIMB_CANVAS_PAGE": mb.CANVAS_PAGE, "PIMB_GREY": mb.GREY,
+                 "PIMB_SKY": mb.SKY, "PIMB_GROUND": mb.GROUND, "PIMB_DOT": mb.DOT, "PIMB_DOT_R": mb.DOT_R,
+                 "PIMB_FIG_PAGE": mb.FIG_PAGE, "PIMB_ZOMBIES_AT": mb.ZOMBIES_AT, "PIMB_HUMANS_AT": mb.HUMANS_AT,
+                 "PIMB_NMON": mb.NMON, "PIMB_ZREC": mb.ZREC, "PIMB_HUMAN_MAX": mb.HUMAN_MAX, "PIMB_HREC": mb.HREC,
+                 "PI_FILL_MARK": mb.FILL_MARK,
                  "PIMB_LIST_LEN": mb.LIST_LEN, "PIMB_STATS": mb.STATS, "PIMB_LIST": mb.LIST, "PIMB_SIZE": mb.SIZE,
                  "PI_VERSION": mb.VERSION, "PI_CMD_DRAW": mb.CMD_DRAW, "PI_CMD_WAIT": mb.CMD_WAIT,
                  "PI_ST_READY": mb.ST_READY, "PI_ST_BUSY": mb.ST_BUSY, "PI_ST_DONE": mb.ST_DONE,
@@ -241,7 +252,7 @@ def test_mailbox_layout_matches():
         want = {"map_page": s["PAGE_OCC1"], "map_at": s["city_map"] - s["TABLES_ADDR"],
                 "col_at": s["city_col"] - s["TABLES_ADDR"], "grid": s["GRID"], "view_h": s["VIEW_H"],
                 "view_cy": s["VIEW_CY"], "near": s["NEAR"], "void": s["VOID_CODE"], "flags": mb.FLAG_WALL,
-                "command": mb.CMD_WAIT}
+                "command": mb.CMD_WAIT, "grey": s["MAP_GHOST_MID"]}
         bad = [f"{k} {getattr(h, k)} != {v}" for k, v in want.items() if getattr(h, k) != v]
         zp.check(not bad, "the assembled header: " + ", ".join(bad))
         nex = open(NEX, "rb").read()
@@ -303,7 +314,8 @@ def test_c_draws_as_the_python():
     if not build_c():
         zp.note("no gcc: skipped")
         return
-    pics, times, pi, z80, done = with_build(NEX, SYM, lambda: views(True, c=True))
+    pics, times, pi, z80, done = with_build(NEX, SYM, lambda: views(True, c=True,
+                                                                    args=["--no-cull", "--z80-trig"]))
     a = pi.accel
     zp.check(not pi.log, "the C logged: " + " / ".join(pi.log)[:2000])
     zp.check("attached" in pi.seen, "the C never attached")
@@ -328,7 +340,7 @@ def test_c_bad_mailbox():
     page[mb.COMMAND], page[mb.STATUS], page[mb.FRAME_SEQ] = mb.CMD_DRAW, mb.ST_READY, 7
     page[mb.GRID], page[mb.VIEW_H], page[mb.NEAR], page[mb.VIEW_R] = 64, 128, 16, 200
     log = []
-    a = PiC(nexsim.PiDebugSlave(cpu), log=log.append)
+    a = PiC(nexsim.PiDebugSlave(cpu), log=log.append, args=["--no-cull"])
     try:
         zp.check(a.poll() == "attached" and page[mb.PRESENT] == mb.PRESENT_MARK, "didn't mark itself present")
         zp.check(a.poll() == "error", "not an error")
@@ -373,6 +385,122 @@ def test_c_script():
             got = open(os.path.join(t, "pic", name), encoding="utf-8", newline="").read()
             zp.check(got == want, f"{name} unpacked differently")
         zp.check(os.path.exists(os.path.join(t, "pic", "made.txt")), "make wasn't run in the folder")
+
+
+_py_views = []
+
+
+def py_views():
+    """the ten views with the Python Pi (the maths only: the Z80 fills), once a run"""
+    if not _py_views:
+        _py_views.append(with_build(NEX, SYM, lambda: views(True)))
+    return _py_views[0]
+
+
+def compare_views(pics, ref_pics, label):
+    """(worst share of a view's pixels differing, most of them off an edge of the reference), each view noted"""
+    n = 256 * 128
+    worst = worst_off = 0
+    for i, (p, q) in enumerate(zip(pics, ref_pics)):
+        diff = [k for k in range(n) if p[k] != q[k]]
+        off = sum(not on_edge(q, k) for k in diff)
+        worst = max(worst, len(diff) / n)
+        worst_off = max(worst_off, off)
+        zp.note(f"{label} view {i}: {len(diff)} pixels differ, {off} off the edges")
+    return worst, worst_off
+
+
+def c_views(args):
+    """the ten views with pi/c drawing the view, with these options; (pictures, times, the Pi, draw_city calls)"""
+    pics, times, pi, z80, done = with_build(NEX, SYM, lambda: views(True, c=True, args=args))
+    zp.check(not pi.log, "the C logged: " + " / ".join(pi.log)[:2000])
+    zp.check(pi.accel.errors == 0, f"{pi.accel.errors} errors")
+    zp.check(not any(z80), f"draw_city ran in views {[i for i, n in enumerate(z80) if n]}")
+    zp.check(done >= len(tr.VIEWS), f"only {done} frames the Pi's")
+    return pics, times, pi
+
+
+def test_c_culls():
+    """pi/c's default, the maths and the occlusion (the Z80 trig, to compare): the Z80 draws the view from a list
+    of only the polygons that show and the figures not wholly hidden; each picture exactly the one the Z80 makes
+    from the Python's whole list, with fewer fill_poly calls"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    py_pics, py_times, py_pi, _, _ = py_views()
+    pics, times, pi = c_views(["--z80-trig"])
+    n = 256 * 128
+    for i, (p, q) in enumerate(zip(pics, py_pics)):
+        diff = sum(p[k] != q[k] for k in range(n))
+        zp.note(f"view {i}: fill_poly {py_pi.fills[i]} -> {pi.fills[i]} calls; frame {py_times[i]:,} -> "
+                f"{times[i]:,} T; {diff} pixels differ")
+        zp.check(diff == 0, f"view {i}: {diff} pixels differ from the whole list's picture")
+    zp.note(f"Z80 frame time, all views: {sum(py_times):,} -> {sum(times):,} T "
+            f"({100 * (sum(times) - sum(py_times)) / sum(py_times):+.1f}%, the Pi's time not counted)")
+    zp.check(sum(pi.fills) < sum(py_pi.fills), f"no polygon culled ({sum(pi.fills)} of {sum(py_pi.fills)})")
+
+
+def test_c_draws_the_view():
+    """pi/c drawing the whole view itself (--fill: the sky and ground, the street dots, the buildings) with the
+    Z80's trig and the roofs' own colours: each picture the one the Z80 makes itself (tests/ref/render.ref) but for the edges and
+    the dots' rounding; the Z80 filling only the polygons over the figures that show, far fewer fill_poly calls,
+    and its frame time well down"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    ref_pics, ref_times = ref()
+    py_pics, _, py_pi, _, _ = py_views()
+    pics, times, pi = c_views(["--fill", "--z80-trig"])
+    worst, worst_off = compare_views(pics, ref_pics, "Z80 trig")
+    for i in range(len(tr.VIEWS)):
+        zp.note(f"view {i}: fill_poly {py_pi.fills[i]} -> {pi.fills[i]} calls; frame {ref_times[i]:,} -> "
+                f"{times[i]:,} T")
+    zp.note(f"Z80 frame time, all views: {sum(ref_times):,} -> {sum(times):,} T "
+            f"({100 * (sum(times) - sum(ref_times)) / sum(ref_times):+.1f}%, the Pi's time not counted)")
+    zp.check(worst <= MAX_DIFF, f"a view differs by {100 * worst:.2f}%")
+    zp.check(worst_off <= MAX_OFF_EDGE, f"a view has {worst_off} pixels differing off the edges")
+    zp.check(sum(pi.fills) < sum(py_pi.fills) // 4, f"the Z80 still fills {sum(pi.fills)} polygons "
+             f"(of {sum(py_pi.fills)})")
+    zp.check(sum(times) < sum(ref_times) // 2, "the Z80's frames not halved")
+
+
+def test_c_own_trig():
+    """pi/c with its own trig (the default): each picture close to the Z80's (the views are whole angles and
+    cells, so only the sines' rounding and the edges differ)"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    ref_pics, _ = ref()
+    pics, _, pi = c_views([])
+    worst, worst_off = compare_views(pics, ref_pics, "own trig")
+    zp.check(worst <= 0.05, f"a view differs by {100 * worst:.2f}%")
+
+
+def test_c_grey_roofs():
+    """pi/c drawing the view with grey roofs (--fill --grey-roofs: the proof it's the Pi drawing), the Z80's
+    trig: the pixels that differ from the same with the roofs' own colours are the grey, and there are some"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    true_pics, _, _ = c_views(["--fill", "--z80-trig"])
+    pics, _, pi = c_views(["--fill", "--grey-roofs", "--z80-trig"])
+    grey = zp.sym["MAP_GHOST_MID"]
+    total = 0
+    for i, (p, q) in enumerate(zip(pics, true_pics)):
+        diff = [k for k in range(256 * 128) if p[k] != q[k]]
+        bad = [k for k in diff if p[k] != grey]
+        zp.check(not bad, f"view {i}: {len(bad)} pixels differ and aren't grey, e.g. {bad[:3]}")
+        total += len(diff)
+    zp.check(total > 1000, f"only {total} pixels turned grey: the roofs aren't the Pi's")
+    zp.note(f"{total} roof pixels grey over the ten views")
 
 
 def on_edge(pic, k, w=256, h=128):
@@ -422,6 +550,230 @@ def test_timeout_and_back():
             flips(cpu, sym["PI_RETRY_FRAMES"] + 2)
             zp.check(main(cpu, "pi_frames") > done, "the Pi wasn't used again")
             zp.check(pi.accel.errors == 0 and not pi.log, f"errors: {pi.log}")
+    with_build(NEX, SYM, go)
+
+
+def test_c_timeout():
+    """pi/c drawing the view (--fill), then stopping: the frame it was to draw is timed out, and the Z80 clears the view
+    and draws the dots itself before the city (the view isn't left as the last frame's); the Pi used again after
+    PI_RETRY_FRAMES"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+
+    def go():
+        sym = zp.sym
+        main = lambda cpu, name: cpu.page(sym["PAGE_MAIN"])[sym[name] - sym["MAIN_ADDR"]]   # noqa: E731
+        with zp.SD() as sd:
+            cpu = zp.machine(sd)
+            pi = Pi(cpu, c=True, args=["--fill"])
+            try:
+                zp.start_game(cpu)
+                flips(cpu, 2)
+                zp.check(main(cpu, "pi_frames") > 0, "the Pi isn't drawing")
+                cs, dd = sym["clear_screen"], sym["draw_dots"]
+                hits = {cs: 0, dd: 0}
+                step = cpu.stepi
+
+                def watch():
+                    if cpu.pc in hits:
+                        hits[cpu.pc] += 1
+                    step()
+                cpu.stepi = watch
+                flips(cpu, 1)
+                zp.check(hits[cs] == 0 and hits[dd] == 0, f"the Z80 cleared the Pi's view: {hits}")
+                pi.answer = False
+                flips(cpu, 1)
+                zp.check(main(cpu, "pi_timeouts") == 1, f"{main(cpu, 'pi_timeouts')} time outs")
+                zp.check(hits[cs] == 1 and hits[dd] == 1, f"timed out: the view not cleared and dotted: {hits}")
+                pi.answer = True
+                done = main(cpu, "pi_frames")
+                flips(cpu, sym["PI_RETRY_FRAMES"] + 3)
+                zp.check(main(cpu, "pi_frames") > done, "the Pi wasn't used again")
+            finally:
+                pi.accel.close()
+    with_build(NEX, SYM, go)
+
+
+class FakeAlpine:
+    """AlpineNext's shell on the Pi's UART, as nexsim's UART device (cpu.uart): bytes come through only at the
+    speed set (baud), the shell echoes until stty -echo, prints its prompts, and runs what pi_deploy.asm sends:
+    the probe, the version check, the upload (heredocs into files in /ram, base64 -d, the md5 check), starting
+    piaccel (on_start() then) and pgrep. files: /ram's, kept between boots if passed in."""
+
+    FSYS = (28000000, 28571429, 29464286, 30000000, 31000000, 32000000, 33000000, 27000000)
+
+    def __init__(self, cpu, baud, files=None, on_start=None):
+        self.cpu, self.baud, self.on_start = cpu, baud, on_start
+        self.files = files if files is not None else {}
+        self.presc, self.rx, self.line, self.echo = 0, bytearray(), bytearray(), True
+        self.here = None                # (file, end mark) while a heredoc is read
+        self.started = False
+        self.lines = []                 # every command line run
+        self.uploads = 0
+
+    def in_sync(self):
+        want = self.FSYS[self.cpu.nextreg.get(0x11, 0) & 7] // self.baud
+        return self.presc == want
+
+    def port_in(self, port):
+        if port == 0x133B:
+            return 0x10 | (1 if self.rx else 0)
+        if port == 0x143B:
+            return self.rx.pop(0) if self.rx else 0
+        return 0
+
+    def port_out(self, port, v):
+        if port == 0x153B and v & 0x10:
+            self.presc = (self.presc & 0x3FFF) | (v & 7) << 14
+        elif port == 0x143B:
+            if v & 0x80:
+                self.presc = (self.presc & ~(0x7F << 7)) | (v & 0x7F) << 7
+            else:
+                self.presc = (self.presc & ~0x7F) | v & 0x7F
+        elif port == 0x163B and v & 0x80:
+            self.rx.clear()
+        elif port == 0x133B and self.in_sync():
+            self.byte(v)
+
+    def say(self, text):
+        self.rx += text.encode()
+
+    def byte(self, v):
+        if v == 3:                      # ^C
+            self.line.clear()
+            self.here = None
+            self.say("^C\r\nalpinenext:/ram# ")
+            return
+        if v in (10, 13):
+            if self.echo:
+                self.say("\r\n")
+            line = self.line.decode()
+            self.line.clear()
+            self.run(line)
+            return
+        self.line.append(v)
+        if self.echo:
+            self.rx.append(v)
+
+    def run(self, line):
+        import base64
+        import hashlib
+        import re
+        if self.here:
+            name, end = self.here
+            if line == end:
+                self.here = None
+                self.say("alpinenext:/ram# ")
+            else:
+                self.files[name] = self.files.get(name, b"") + line.encode() + b"\n"
+                self.say("> ")
+            return
+        self.lines.append(line)
+        m = re.match(r"cat >> (\S+) <<'(\w+)'$", line)
+        if m:
+            self.here = (m.group(1), m.group(2))
+            self.say("> ")
+            return
+        if line == "echo ZP$((1+1))K":
+            self.say("ZP2K\r\n")
+        elif line == "stty -echo":
+            self.echo = False
+        elif line.startswith('[ "$(cat /ram/zpv'):
+            md5 = re.search(r"= ([0-9a-f]{32}) \]", line).group(1)
+            have = self.files.get("/ram/zpv") == (md5 + "\n").encode() and "/ram/piaccel" in self.files
+            self.say("ZP8H\r\n" if have else "ZP9N\r\n")
+        elif line == "rm -f /ram/zp.b64":
+            self.files.pop("/ram/zp.b64", None)
+            self.uploads += 1
+        elif line == "echo ZP$((4+1))A":
+            self.say("ZP5A\r\n")
+        elif line.startswith("base64 -d /ram/zp.b64"):
+            md5 = re.search(r"= ([0-9a-f]{32}) \]", line).group(1)
+            data = base64.b64decode(self.files.get("/ram/zp.b64", b""))
+            if hashlib.md5(data).hexdigest() == md5:
+                self.files["/ram/piaccel"] = data
+                self.files["/ram/zpv"] = (md5 + "\n").encode()
+                self.files.pop("/ram/zp.b64", None)
+                self.say("ZP6V\r\n")
+        elif line.startswith("pkill -x piaccel; nohup /ram/piaccel"):
+            if "/ram/piaccel" in self.files and not self.started:
+                self.started = True
+                if self.on_start:
+                    self.on_start()
+        elif line.startswith("sleep 1; pgrep -x piaccel"):
+            if self.started:
+                self.say("ZP8R\r\n")
+        self.say("alpinenext:/ram# ")
+
+
+def deploy_boot(baud, files=None):
+    """a boot of the PI_ACCEL build with pi_deploy on and AlpineNext on the UART at baud; pi/c (the C) started
+    as the shell starts piaccel: (the shell, pd_state, the speed found, the Pi)"""
+    sym = zp.sym
+    with zp.SD() as sd:
+        cpu = zp.machine(sd)
+        cpu.page(sym["PAGE_PIDEPLOY"])[sym["pd_enable"] - sym["LOGIC_ADDR"]] = 1
+        pis = []
+        shell = FakeAlpine(cpu, baud, files, on_start=lambda: pis.append(Pi(cpu, c=True)))
+        cpu.uart = shell
+        try:
+            zp.run_until(cpu, lambda: zp.at_scan(cpu, sym["PAGE_MAINMENU"]), "the main menu", limit=3_000_000_000)
+            page = cpu.page(sym["PAGE_PIDEPLOY"])
+            state = page[sym["pd_state"] - sym["LOGIC_ADDR"]]
+            speed = page[sym["pd_baud"] - sym["LOGIC_ADDR"]]
+        finally:
+            for pi in pis:
+                pi.accel.close()
+        return shell, state, speed, (pis[0] if pis else None)
+
+
+def test_deploy():
+    """At start-up the PI_ACCEL build finds AlpineNext's shell on the Pi's UART (here at 576000 baud, the 4th
+    speed it tries), sends tools/pi_build.py's program (pi/bin/piaccel) with its acknowledged chunks and md5
+    check, starts it and sees it running (pgrep, then the mailbox marked: pd_state PD_RUNNING); booted again
+    with the program still in /ram, it isn't sent again"""
+    if not have_sjasm():
+        return
+    binp = os.path.join(zp.ROOT, "pi", "bin", "piaccel")
+    if not os.path.exists(binp) or not build_c():
+        zp.note("no cross-compiled pi/bin/piaccel (Zig) or no gcc: skipped")
+        return
+
+    def go():
+        sym = zp.sym
+        shell, state, speed, pi = deploy_boot(576000)
+        zp.check(speed == 3, f"the speed found: {speed}, not 3 (576000)")
+        zp.check(shell.files.get("/ram/piaccel") == open(binp, "rb").read(), "the program on the Pi isn't "
+                 "pi/bin/piaccel")
+        zp.check(shell.started, "piaccel not started")
+        zp.check(state == sym["PD_RUNNING"], f"pd_state {state}, not running (the handshake)")
+        zp.check(pi and "attached" in pi.seen, "the Pi never marked the mailbox")
+        zp.note(f"sent in {shell.uploads} upload, {len(shell.lines)} shell lines")
+        files = dict(shell.files)
+        shell2, state2, _, _ = deploy_boot(576000, files)
+        zp.check(shell2.uploads == 0, "the program sent again though it was there")
+        zp.check(state2 == sym["PD_RUNNING"], f"booted again: pd_state {state2}")
+    with_build(NEX, SYM, go)
+
+
+def test_deploy_no_pi():
+    """Nothing on the UART: every speed tried, no answer, pd_state PD_NO_PI, the game starts as before"""
+    if not have_sjasm():
+        return
+
+    def go():
+        sym = zp.sym
+        with zp.SD() as sd:
+            cpu = zp.machine(sd)
+            cpu.page(sym["PAGE_PIDEPLOY"])[sym["pd_enable"] - sym["LOGIC_ADDR"]] = 1
+            t0 = cpu.t
+            zp.run_until(cpu, lambda: zp.at_scan(cpu, sym["PAGE_MAINMENU"]), "the main menu", limit=3_000_000_000)
+            state = cpu.page(sym["PAGE_PIDEPLOY"])[sym["pd_state"] - sym["LOGIC_ADDR"]]
+            zp.check(state == sym["PD_NO_PI"], f"pd_state {state}, not PD_NO_PI")
+            zp.note(f"start-up with the probes: {(cpu.t - t0) / 28e6:.2f} s at 28 MHz")
     with_build(NEX, SYM, go)
 
 

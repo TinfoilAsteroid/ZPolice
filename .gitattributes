@@ -1,0 +1,5 @@
+# the Pi's files keep LF line endings on any checkout (a shell script or Makefile with CRLF breaks on the Pi)
+*.sh text eol=lf
+Makefile text eol=lf
+pi/c/*.c text eol=lf
+pi/c/*.h text eol=lf

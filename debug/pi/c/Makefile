@@ -3,7 +3,7 @@
 # make static: linked statically, to copy to a Pi that can't compile it (the old NextPi). On AlpineNext: make.
 CC ?= gcc
 CFLAGS ?= -O2 -Wall -Wextra -std=c99 -D_POSIX_C_SOURCE=200809L -ffp-contract=off
-SRC = main.c protocol.c accel.c city.c spi.c pipe.c
+SRC = main.c protocol.c accel.c city.c fill.c spi.c pipe.c
 
 piaccel: $(SRC) piaccel.h
 	$(CC) $(CFLAGS) -o $@ $(SRC) -lm

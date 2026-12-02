@@ -12,7 +12,7 @@ cat > "$D/Makefile" <<'ZP_END_OF_FILE'
 # make static: linked statically, to copy to a Pi that can't compile it (the old NextPi). On AlpineNext: make.
 CC ?= gcc
 CFLAGS ?= -O2 -Wall -Wextra -std=c99 -D_POSIX_C_SOURCE=200809L -ffp-contract=off
-SRC = main.c protocol.c accel.c city.c spi.c pipe.c
+SRC = main.c protocol.c accel.c city.c fill.c spi.c pipe.c
 
 piaccel: $(SRC) piaccel.h
 	$(CC) $(CFLAGS) -o $@ $(SRC) -lm
@@ -32,7 +32,9 @@ cat > "$D/piaccel.h" <<'ZP_END_OF_FILE'
  *   protocol.c   the Pi debug interface's commands, over a transport (exchange: n bytes out, n back)
  *   spi.c        the transport on the Pi: /dev/spidev0.0 (Linux only)
  *   pipe.c       a transport over stdin / stdout, for the tests on a PC (tests/test_piaccel.py)
- *   city.c       the maths (city.py): which faces show, clipped and projected, back to front; the list
+ *   city.c       the maths (city.py): which faces show, clipped and projected, back to front (entries)
+ *   fill.c       the polygons filled as the Z80's fill_poly fills them, into the shadow Layer 2, and the
+ *                figures' list (each figure cell with the nearer polygons over it); or the whole list (--no-fill)
  *   accel.c      the handshake (accel.py): the mailbox, one poll at a time
  *   main.c       the program
  *
@@ -93,21 +95,36 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define MB_NEAR 20
 #define MB_VOID 21
 #define MB_FLAGS 22
+#define MB_HORIZON 23
+#define MB_CANVAS_PAGE 24
+#define MB_GREY 25
+#define MB_SKY 26
+#define MB_GROUND 27
+#define MB_DOT 28
+#define MB_DOT_R 29
 #define MB_CAMERA 32
 #define MB_TRIG 44
 #define MB_LIST_LEN 52
 #define MB_STATS 54
 #define MB_HTAB 64
-#define MB_LIST 128
+#define MB_FIG_PAGE 128
+#define MB_ZOMBIES_AT 129
+#define MB_HUMANS_AT 131
+#define MB_NMON 133
+#define MB_ZREC 134
+#define MB_HUMAN_MAX 135
+#define MB_HREC 136
+#define MB_LIST 160
 #define MB_SIZE 0x2000
-#define MB_HEADER 128
+#define MB_HEADER 160
 
 #define CMD_DRAW 0
 #define ST_READY 0
 #define ST_BUSY 1
 #define ST_DONE 2
 #define ST_ERROR 3
-#define PRESENT_MARK 'P'
+#define PRESENT_MARK 'P'                 /* present, the maths only (the Z80 fills: --no-fill) */
+#define FILL_MARK 'F'                    /* present, and drawing the whole view */
 #define FLAG_WALL 1
 #define LIST_END 0
 #define LIST_FIG 0x80
@@ -117,9 +134,11 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 
 typedef struct {
     int grid, view_h, view_cy, nr, vd, flags, view_r;
+    int horizon, canvas_page, grey, sky, ground, dot, dot_r;
+    int fig_page, zombies_at, humans_at, nmon, zrec, human_max, hrec;
     int map_page, map_at, col_at;
     uint32_t cam_x, cam_z;               /* world units * 256 (24 bits) */
-    int cam_y, yaw, pitch;
+    int cam_y, yaw, pitch, yaw_frac, pitch_frac;
     int sin_y, cos_y, sin_p, cos_p;      /* S7.8 */
     int htab[32];
 } Header;
@@ -131,9 +150,17 @@ void header_read(Header *h, const uint8_t *raw);
 
 typedef struct {
     int grid, view_h, cy, nr, vd, wall, r;
-    int cx, cz, ux, uz, uy, pitched;
+    int cx, cz, uy, pitched, horizon;
+    double ux, uz;                       /* the camera in world units (its fraction too, with the Pi's own trig) */
     double sy, cyw, sp, cp, cull_c;
 } View;
+
+/* a figure the Z80 draws (a monster, a human): where, how big, its cell (map index) */
+typedef struct {
+    double x, y, z;
+    int h, hw;                           /* its height, half its width (world units) */
+    int cell;
+} Fig;
 
 typedef struct {
     const View *v;
@@ -141,21 +168,70 @@ typedef struct {
     const uint8_t *col;
     int j0, j1;
     const int *htab;
+    const Fig *figs;                     /* (figs: may be none, then each cell's bounds are generous) */
+    int nfigs;
 } City;
 
-void view_init(View *v, const Header *h);
-/* The frame's list, encoded as the Z80 reads it (its end mark included), into out (cap bytes).  Returns its
- * length, -1 if it doesn't fit (list full), -2 if a polygon has more than 15 corners (internal).  *polys: the
- * polygons in it. */
-int city_frame(const View *v, const City *c, uint8_t *out, size_t cap, int *polys);
+#define MAXV 16                          /* a clipped face's corners: 4 + one a plane at most */
+#define MAX_ENTRIES 4096
+#define E_POLY 0
+#define E_FIG 1
+
+typedef struct {
+    uint8_t kind;                        /* E_POLY or E_FIG */
+    uint8_t col, n, roof;                /* a polygon: its colour, corners, 1 if a roof */
+    uint8_t pts[MAXV][2];
+    uint8_t x0, x1, y0, y1;              /* the screen rectangle it covers (a figure cell: at most) */
+    uint16_t idx;                        /* a figure cell: its map index */
+} Entry;
+
+typedef struct {
+    Entry *e;
+    int n, cap;
+    int full;                            /* more entries than cap */
+    int polys;
+} Frame;
+
+/* own_trig: the Pi's own sines and cosines from the fractional heading and pitch, and the camera's fraction;
+ * else the Z80's (its S7.8 trig, whole world units: the picture exactly the Z80's) */
+void view_init(View *v, const Header *h, int own_trig);
+/* The frame's entries, back to front, into f (f->e, f->cap set). */
+void city_frame(const View *v, const City *c, Frame *f);
+/* The street dots (draw_dots: each grid corner whose four cells are open, in view) into buf, colour col */
+void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf);
+
+/* ---- fill.c ---- */
+/* The whole list, as the Z80 reads it (city.py's encode): length, or -1 too long, -2 a polygon of more than
+ * 15 corners */
+int encode_list(const Frame *f, uint8_t *out, size_t cap);
+/* The polygons filled into buf (256 x view_h colours, the background already there), owner[] the entry that
+ * drew each pixel last (+1; 0 the background); roofs in grey if grey >= 0 */
+void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *owner);
+/* The figures' list, with occlusion: the figure cells not wholly hidden, and the visible polygons after them
+ * over them (the Z80 fills those again after the figure); length, or -1 / -2 as encode_list.  *figs, *polys:
+ * how many of each went in */
+int encode_figs(const Frame *f, int view_h, int grey, const uint16_t *owner, uint8_t *out, size_t cap,
+                int *figs, int *polys);
+/* The list without what's hidden, for the Z80 to draw it all: the polygons that own a pixel of the frame and the
+ * figure cells not wholly covered by polygons after them, in order; length, or -1 / -2 as encode_list */
+int encode_visible(const Frame *f, int view_h, const uint16_t *owner, uint8_t *out, size_t cap, int *figs,
+                   int *polys);
 
 /* ---- accel.c ---- */
-typedef enum { P_NO_GAME, P_ATTACHED, P_IDLE, P_DONE, P_ERROR, P_LINK } PollResult;   /* P_LINK: the transport failed */
+/* P_WAITING: a frame worked out, waiting for the view to be ready to draw into; P_LINK: the transport failed */
+typedef enum { P_NO_GAME, P_ATTACHED, P_IDLE, P_DONE, P_ERROR, P_LINK, P_WAITING } PollResult;
 
 typedef struct {
     PiDebug *d;
+    int fill;                            /* 1: draw the whole view into Layer 2 (--fill); 0: the list */
+    int cull;                            /* 1: the list without what's hidden (the default; --no-cull: all) */
+    int grey_roofs;                      /* 1: the roofs grey (proof the Pi draws them) */
+    int own_trig;                        /* 1: the Pi's own sines, cosines and the camera's fraction */
     int have_seq, last_seq;
-    unsigned long frames, errors;
+    double t0;
+    unsigned long frames, errors, pixels_bytes;
+    int last_figs, last_redo;            /* the last frame's figure cells and polygons in the list */
+    double t_maths, t_send;              /* the last frame's maths and sending times, ms */
     double last_ms;
     int last_polys;
     void (*log)(const char *text);
@@ -168,12 +244,18 @@ const char *poll_name(PollResult r);
 #endif
 ZP_END_OF_FILE
 cat > "$D/main.c" <<'ZP_END_OF_FILE'
-/* ./piaccel [--hz 3000000] [--bus 0] [--device 0] [--quiet]
+/* ./piaccel [--hz 4000000] [--bus 0] [--device 0] [--quiet] [--no-cull] [--fill] [--grey-roofs] [--z80-trig]
  *     On the Pi: waits for Z-Police (a PI_ACCEL build) to start, marks itself present in the mailbox and does each
- *     frame's city maths, as python3 -m piaccel does.  Needs SPI on (dtparam=spi=on).
+ *     frame's maths and occlusion: the list the Z80 draws has only the polygons that show and the figures not
+ *     wholly hidden.  --hz: the SPI clock (4 MHz by default: the fastest found reliable on a real Next; the Pi
+ *     gives the nearest it can at or below it); --no-cull: the whole list (as python3 -m piaccel); --fill: the Pi
+ *     draws the whole view itself and sends it in one pass (32K a frame: a fast link only); --grey-roofs (with
+ *     --fill): the roofs grey, to show it's the Pi drawing; --z80-trig: the Z80's sines and cosines and whole
+ *     world units (the picture the Z80's own, for the tests) rather than the Pi's own from the fractional heading
+ *     and pitch.
  * ./piaccel --pipe
  *     For the tests: the transport over stdin / stdout (pipe.c), one poll for each "P" line read, its result
- *     written as "R <result> <frames> <errors> <ms> <polygons>"; log lines as "L <text>"; "Q" ends it. */
+ *     written as "R result|frames|errors|ms|polygons|figures|redrawn"; log lines as "L <text>"; "Q" ends it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -184,7 +266,7 @@ cat > "$D/main.c" <<'ZP_END_OF_FILE'
 
 #include "piaccel.h"
 
-static int quiet, piped;
+static int quiet, piped, fill, no_cull, grey_roofs, z80_trig;
 
 static void log_line(const char *text)
 {
@@ -211,6 +293,10 @@ static int run_pipe(void)
     PiDebug d = {pipe_open(), 0, 0};
     PiAccel a;
     accel_init(&a, &d, log_line);
+    a.fill = fill;
+    a.cull = !no_cull;
+    a.grey_roofs = grey_roofs;
+    a.own_trig = !z80_trig;
     char line[64];
     while (fgets(line, sizeof line, stdin)) {
         if (line[0] == 'Q')
@@ -218,7 +304,8 @@ static int run_pipe(void)
         if (line[0] != 'P')
             continue;
         PollResult r = accel_poll(&a);
-        printf("R %s|%lu|%lu|%.3f|%d\n", poll_name(r), a.frames, a.errors, a.last_ms, a.last_polys);
+        printf("R %s|%lu|%lu|%.3f|%d|%d|%d\n", poll_name(r), a.frames, a.errors, a.last_ms, a.last_polys,
+               a.last_figs, a.last_redo);
         fflush(stdout);
         if (r == P_LINK)
             return 1;
@@ -228,7 +315,7 @@ static int run_pipe(void)
 
 int main(int argc, char **argv)
 {
-    long hz = 3000000;
+    long hz = 4000000;                   /* (the fastest found reliable on a real Next, 2026-12) */
     int bus = 0, device = 0;
     for (int k = 1; k < argc; k++) {
         if (!strcmp(argv[k], "--hz") && k + 1 < argc)
@@ -241,8 +328,22 @@ int main(int argc, char **argv)
             quiet = 1;
         else if (!strcmp(argv[k], "--pipe"))
             piped = 1;
+        else if (!strcmp(argv[k], "--fill"))
+            fill = 1;
+        else if (!strcmp(argv[k], "--no-fill"))
+            fill = 0;                    /* (the default now) */
+        else if (!strcmp(argv[k], "--no-cull"))
+            no_cull = 1;
+        else if (!strcmp(argv[k], "--grey-roofs"))
+            grey_roofs = 1;
+        else if (!strcmp(argv[k], "--true-roofs"))
+            grey_roofs = 0;
+        else if (!strcmp(argv[k], "--z80-trig"))
+            z80_trig = 1;
         else {
-            fprintf(stderr, "usage: %s [--hz N] [--bus N] [--device N] [--quiet] | --pipe\n", argv[0]);
+            fprintf(stderr, "usage: %s [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--fill] [--grey-roofs] "
+                    "[--z80-trig] "
+                    "[--pipe]\n", argv[0]);
             return 2;
         }
     }
@@ -281,6 +382,10 @@ int main(int argc, char **argv)
     }
     PiAccel a;
     accel_init(&a, &d, log_line);
+    a.fill = fill;
+    a.cull = !no_cull;
+    a.grey_roofs = grey_roofs;
+    a.own_trig = !z80_trig;
     PollResult last = P_LINK;
     for (;;) {
         PollResult r = accel_poll(&a);
@@ -294,8 +399,9 @@ int main(int argc, char **argv)
         }
         last = r;
         if (r == P_DONE && a.frames % 50 == 0 && !quiet) {
-            printf("%lu frames, last %.1f ms, %d polygons, %lu errors\n", a.frames, a.last_ms, a.last_polys,
-                   a.errors);
+            printf("%lu frames, last %.1f ms (maths %.1f, sending the view %.1f), %d polygons, %d figure "
+                   "cells and %d polygons for the Z80, %lu errors\n", a.frames, a.last_ms, a.t_maths,
+                   a.t_send, a.last_polys, a.last_figs, a.last_redo, a.errors);
             fflush(stdout);
         }
         if (r == P_IDLE)
@@ -399,11 +505,27 @@ void header_read(Header *h, const uint8_t *r)
     h->nr = r[MB_NEAR];
     h->vd = r[MB_VOID];
     h->flags = r[MB_FLAGS];
+    h->horizon = r[MB_HORIZON];
+    h->canvas_page = r[MB_CANVAS_PAGE];
+    h->grey = r[MB_GREY];
+    h->sky = r[MB_SKY];
+    h->ground = r[MB_GROUND];
+    h->dot = r[MB_DOT];
+    h->dot_r = r[MB_DOT_R];
+    h->fig_page = r[MB_FIG_PAGE];
+    h->zombies_at = w16(r + MB_ZOMBIES_AT);
+    h->humans_at = w16(r + MB_HUMANS_AT);
+    h->nmon = r[MB_NMON];
+    h->zrec = r[MB_ZREC];
+    h->human_max = r[MB_HUMAN_MAX];
+    h->hrec = r[MB_HREC];
     const uint8_t *c = r + MB_CAMERA;
     h->cam_x = c[0] | c[1] << 8 | (uint32_t)c[2] << 16;
     h->cam_z = c[3] | c[4] << 8 | (uint32_t)c[5] << 16;
     h->cam_y = s16(c[6] | c[7] << 8);
     h->yaw = c[9];
+    h->yaw_frac = c[8];
+    h->pitch_frac = c[10];
     h->pitch = c[11] & 0x80 ? c[11] - 256 : c[11];
     h->sin_y = s16(w16(r + MB_TRIG));
     h->cos_y = s16(w16(r + MB_TRIG + 2));
@@ -415,7 +537,14 @@ void header_read(Header *h, const uint8_t *r)
 ZP_END_OF_FILE
 cat > "$D/accel.c" <<'ZP_END_OF_FILE'
 /* The Pi's side of the handshake (accel.py): accel_poll does one step, so the same code runs forever on the Pi
- * (main.c) or a step at a time under the tests (the pipe transport). */
+ * (main.c) or a step at a time under the tests (the pipe transport).
+ *
+ * The default (marked present with PRESENT_MARK): the maths, and the occlusion: the frame rasterised here, as
+ * fill_poly would, only to see which polygon each pixel ends with; the list has only the polygons that show and
+ * the figure cells not wholly hidden, and the Z80 draws the view from it (fill.c, encode_visible).  --no-cull: the
+ * whole list, as the Python's.  --fill (FILL_MARK): the Pi draws the whole view itself (the sky, the ground, the
+ * street dots and the buildings) and sends it into the shadow Layer 2 in one pass; the Z80 neither clears the
+ * view nor draws the dots, and gets only the figures' list (encode_figs).  That needs a fast link: 32K a frame. */
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -440,11 +569,15 @@ void accel_init(PiAccel *a, PiDebug *d, void (*log)(const char *))
     memset(a, 0, sizeof *a);
     a->d = d;
     a->log = log;
+    a->fill = 0;
+    a->cull = 1;
+    a->grey_roofs = 0;
+    a->own_trig = 1;
 }
 
 const char *poll_name(PollResult r)
 {
-    static const char *names[] = {"no game", "attached", "idle", "done", "error", "link"};
+    static const char *names[] = {"no game", "attached", "idle", "done", "error", "link", "waiting"};
     return names[r];
 }
 
@@ -459,11 +592,67 @@ static int put1(PiAccel *a, unsigned offset, uint8_t value)
     return dbg_write_sram(a->d, MAILBOX + offset, &value, 1);
 }
 
-/* the frame's list into list (the mailbox's room); its length, or -1 list full, -2 internal, -3 bad mailbox,
- * -4 the link */
-static int work(PiAccel *a, const Header *h, uint8_t *list, size_t cap, int *polys)
+static Entry entries[MAX_ENTRIES];
+static Frame frame = {entries, 0, MAX_ENTRIES, 0, 0};
+
+/* the frame's map rows, camera and figures: kept for the drawing after the maths */
+static uint8_t map[GRID_MAX * GRID_MAX], col[GRID_MAX * GRID_MAX];
+static View view;
+static City city;
+#define MAX_FIGS 96
+static Fig figs[MAX_FIGS];
+
+/* the monsters and humans the Z80 will draw (its records in the zombie page): where each is, its size and its
+ * cell, so a figure cell's rectangle on the screen is tight (fill.c); 0, or -4 the link */
+static int read_figs(PiAccel *a, const Header *h)
 {
-    static uint8_t map[GRID_MAX * GRID_MAX], col[GRID_MAX * GRID_MAX];
+    static uint8_t zr[64 * 40], hr[64 * 20];
+    int nz = h->nmon, nh = h->human_max;
+    city.nfigs = 0;
+    if (h->zrec < 31 || h->hrec < 13 || (size_t)nz * h->zrec > sizeof zr || (size_t)nh * h->hrec > sizeof hr)
+        return 0;                        /* (not the layout this knows: the cells' generous bounds) */
+    if (dbg_read_sram(a->d, page_address(h->fig_page, h->zombies_at), zr, (size_t)nz * h->zrec) ||
+        dbg_read_sram(a->d, page_address(h->fig_page, h->humans_at), hr, (size_t)nh * h->hrec))
+        return -4;
+    int n = 0;
+    for (int k = 0; k < nz && n < MAX_FIGS; k++) {      /* zombie records: +0,1 x, +2,3 z (8.8 cells = world
+                                                         * units), +10 active, +15 type, +21,22 feet */
+        const uint8_t *r = zr + k * h->zrec;
+        if (!(r[10] & 1))
+            continue;
+        Fig *f = &figs[n++];
+        f->x = r[0] | r[1] << 8;
+        f->z = r[2] | r[3] << 8;
+        int y = r[21] | r[22] << 8;
+        f->y = y & 0x8000 ? y - 0x10000 : y;
+        static const int H[7] = {26, 26, 13, 52, 64, 64, 597};   /* ZOMBIE_H, fast, GHOUL_H, LICH_H, ghost,
+                                                                  * banshee, DEVIL_H */
+        f->h = r[15] < 7 ? H[r[15]] : 64;
+        f->hw = f->h / 2 + 16;
+        f->cell = r[3] * 64 + r[1];      /* (zombie_cell: its x and z cells) */
+    }
+    for (int k = 0; k < nh && n < MAX_FIGS; k++) {      /* humans: +0,1 x, +2,3 z, +4,5 feet, +6 state, +11,12
+                                                         * the cell marked */
+        const uint8_t *r = hr + k * h->hrec;
+        if (r[6] == 0 || r[11] == 0xFF)
+            continue;
+        Fig *f = &figs[n++];
+        f->x = r[0] | r[1] << 8;
+        f->z = r[2] | r[3] << 8;
+        int y = r[4] | r[5] << 8;
+        f->y = y & 0x8000 ? y - 0x10000 : y;
+        f->h = 32;
+        f->hw = 24;
+        f->cell = r[12] * 64 + r[11];
+    }
+    city.nfigs = n;
+    return 0;
+}
+
+/* the frame's entries (frame), from the camera in the header and the map's rows in view: 0, -3 bad mailbox, -4
+ * the link */
+static int work(PiAccel *a, const Header *h)
+{
     char msg[160];
     if (h->grid != 64 || h->view_r < 1 || h->view_r > 16 || h->view_h < 16 || h->view_h > 192 || h->nr == 0) {
         snprintf(msg, sizeof msg, "bad mailbox: grid %d, view_r %d, view_h %d, near %d", h->grid, h->view_r,
@@ -476,54 +665,45 @@ static int work(PiAccel *a, const Header *h, uint8_t *list, size_t cap, int *pol
         say(a, msg);
         return -3;
     }
-    View v;
-    view_init(&v, h);
+    view_init(&view, h, a->own_trig);
     int g = h->grid;
-    int j0 = v.cz - v.r - 1, j1 = v.cz + v.r + 1;     /* the rows in view, and one each side (nb_cover) */
+    int j0 = view.cz - view.r - 1, j1 = view.cz + view.r + 1;   /* the rows in view, and one each side */
     if (j0 < 0)
         j0 = 0;
     if (j1 > g - 1)
         j1 = g - 1;
-    City c = {&v, map, col, j0, j1, h->htab};
+    City c = {&view, map, col, j0, j1, h->htab, figs, 0};
+    city = c;
     if (j0 <= j1) {
         size_t n = (size_t)(j1 - j0 + 1) * g;
         if (dbg_read_sram(a->d, page_address(h->map_page, h->map_at + j0 * g), map, n) ||
             dbg_read_sram(a->d, page_address(h->map_page, h->col_at + j0 * g), col, n))
             return -4;
     }
-    int len = city_frame(&v, &c, list, cap, polys);
-    if (len == -1) {
-        say(a, "list full");
-    } else if (len == -2) {
-        say(a, "internal: a polygon of more than 15 corners");
-    }
-    return len;
+    if ((a->fill || a->cull) && read_figs(a, h))
+        return -4;
+    city_frame(&view, &city, &frame);
+    return 0;
 }
 
-static PollResult do_frame(PiAccel *a, const Header *h, int frame_seq)
+/* the frame over: the stats, the error code, DoneSeq, then the status */
+static PollResult finish_frame(PiAccel *a, int seq, int len, int polys)
 {
-    static uint8_t list[MB_SIZE - MB_LIST];
-    if (put1(a, MB_STATUS, ST_BUSY))
-        return P_LINK;
-    double t0 = now_ms();
-    int polys = 0, status, error;
-    int len = work(a, h, list, sizeof list, &polys);
-    if (len == -4)
-        return P_LINK;
+    int status, error = 0;
     if (len >= 0) {
-        uint8_t ll[2] = {len & 255, len >> 8};
-        if (dbg_write_sram(a->d, MAILBOX + MB_LIST, list, len) || dbg_write_sram(a->d, MAILBOX + MB_LIST_LEN, ll, 2))
-            return P_LINK;
         a->frames++;
         status = ST_DONE;
-        error = 0;
     } else {
         status = ST_ERROR;
         error = len == -3 ? ERR_BAD_MAILBOX : len == -1 ? ERR_LIST_FULL : ERR_INTERNAL;
+        if (len == -1)
+            say(a, "list full");
+        else if (len == -2)
+            say(a, "internal: a polygon of more than 15 corners");
         a->errors++;
         polys = 0;
     }
-    a->last_ms = now_ms() - t0;
+    a->last_ms = now_ms() - a->t0;
     a->last_polys = polys;
     unsigned ms = a->last_ms > 0xFFFF ? 0xFFFF : (unsigned)a->last_ms;
     unsigned st[4] = {ms, a->frames & 0xFFFF, a->errors & 0xFFFF, polys > 0xFFFF ? 0xFFFF : (unsigned)polys};
@@ -533,12 +713,84 @@ static PollResult do_frame(PiAccel *a, const Header *h, int frame_seq)
         sb[2 * k + 1] = st[k] >> 8;
     }
     if (dbg_write_sram(a->d, MAILBOX + MB_STATS, sb, 8) || put1(a, MB_ERROR, (uint8_t)error) ||
-        put1(a, MB_DONE_SEQ, (uint8_t)frame_seq) ||    /* before the status: the Z80 reads DoneSeq first */
+        put1(a, MB_DONE_SEQ, (uint8_t)seq) ||          /* before the status: the Z80 reads DoneSeq first */
         put1(a, MB_STATUS, (uint8_t)status))
         return P_LINK;
     a->have_seq = 1;
-    a->last_seq = frame_seq;
+    a->last_seq = seq;
     return status == ST_DONE ? P_DONE : P_ERROR;
+}
+
+/* a list into the mailbox: 0, or -4 the link */
+static int put_list(PiAccel *a, const uint8_t *list, int len)
+{
+    uint8_t ll[2] = {len & 255, len >> 8};
+    if (dbg_write_sram(a->d, MAILBOX + MB_LIST, list, (size_t)len) || dbg_write_sram(a->d, MAILBOX + MB_LIST_LEN, ll, 2))
+        return -4;
+    return 0;
+}
+
+static uint8_t list[MB_SIZE - MB_LIST];
+
+/* the whole view drawn here (the sky and the ground as clear_screen does them, the street dots, the buildings),
+ * sent into the shadow Layer 2 in one pass (rows 0 to VIEW_H - 1), then the figures' list */
+static PollResult draw_view(PiAccel *a, const Header *h, int seq)
+{
+    static uint8_t buf[192 * 256];
+    static uint16_t owner[192 * 256];
+    int page = h->canvas_page, last = page + (h->view_h - 1) / 32;
+    if (page < 16 || last > 223 || (page <= 0x0E && last >= 0x0A)) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "bad mailbox: canvas page %d", page);
+        say(a, msg);
+        return finish_frame(a, seq, -3, 0);
+    }
+    int sky = view.horizon + ((h->flags & FLAG_WALL) ? 1 : 0);  /* (the wall covers the horizon row too) */
+    if (sky > h->view_h)
+        sky = h->view_h;
+    memset(buf, h->sky, (size_t)sky * 256);
+    memset(buf + sky * 256, h->ground, (size_t)(h->view_h - sky) * 256);
+    city_dots(&view, &city, h->dot_r, h->dot, buf);
+    int grey = a->grey_roofs ? h->grey : -1;
+    fill_frame(&frame, h->view_h, grey, buf, owner);
+    a->t_maths = now_ms() - a->t0;
+    double t1 = now_ms();
+    size_t n = (size_t)h->view_h * 256;
+    if (dbg_write_sram(a->d, page_address((unsigned)page, 0), buf, n))
+        return P_LINK;
+    a->pixels_bytes += n;
+    a->t_send = now_ms() - t1;
+    int len = encode_figs(&frame, h->view_h, grey, owner, list, sizeof list, &a->last_figs, &a->last_redo);
+    if (len >= 0 && put_list(a, list, len))
+        return P_LINK;
+    return finish_frame(a, seq, len, frame.polys);
+}
+
+static PollResult do_frame(PiAccel *a, const Header *h, int seq)
+{
+    if (put1(a, MB_STATUS, ST_BUSY))
+        return P_LINK;
+    a->t0 = now_ms();
+    int r = work(a, h);
+    if (r == -4)
+        return P_LINK;
+    if (r < 0)
+        return finish_frame(a, seq, r, 0);
+    if (a->fill)
+        return draw_view(a, h, seq);
+    int len;
+    if (a->cull) {                       /* the occlusion: the frame rasterised here only to see what shows */
+        static uint8_t buf[192 * 256];
+        static uint16_t owner[192 * 256];
+        fill_frame(&frame, h->view_h, -1, buf, owner);
+        len = encode_visible(&frame, h->view_h, owner, list, sizeof list, &a->last_figs, &a->last_redo);
+    } else {
+        len = encode_list(&frame, list, sizeof list);
+    }
+    a->t_maths = now_ms() - a->t0;
+    if (len >= 0 && put_list(a, list, len))
+        return P_LINK;
+    return finish_frame(a, seq, len, frame.polys);
 }
 
 PollResult accel_poll(PiAccel *a)
@@ -550,9 +802,10 @@ PollResult accel_poll(PiAccel *a)
         a->have_seq = 0;
         return P_NO_GAME;
     }
-    if (raw[MB_PRESENT] != PRESENT_MARK) {       /* a new game (pi_init clears it at start-up) */
+    uint8_t mark = a->fill ? FILL_MARK : PRESENT_MARK;
+    if (raw[MB_PRESENT] != mark) {       /* a new game (pi_init clears it at start-up) */
         a->have_seq = 0;
-        return put1(a, MB_PRESENT, PRESENT_MARK) ? P_LINK : P_ATTACHED;
+        return put1(a, MB_PRESENT, mark) ? P_LINK : P_ATTACHED;
     }
     int seq = raw[MB_FRAME_SEQ];
     if (raw[MB_STATUS] != ST_READY || raw[MB_COMMAND] != CMD_DRAW || (a->have_seq && seq == a->last_seq))
@@ -565,8 +818,9 @@ ZP_END_OF_FILE
 cat > "$D/city.c" <<'ZP_END_OF_FILE'
 /* The city's maths (city.py, which follows city.asm step by step; see its notes): from the camera and the map's
  * rows in view, every building face that shows, back to front, clipped to the view and projected to the screen,
- * and the street cells with figures, in draw_cells' order.  Double precision, as Python's floats, so the list is
- * byte for byte city.py's. */
+ * and the street cells with figures, in draw_cells' order; and the street dots.  Double precision, as Python's
+ * floats, so with the Z80's trig (--z80-trig) the list is byte for byte city.py's.  With the Pi's own trig (the
+ * default) the heading and pitch keep their fractions and the camera its fraction of a world unit. */
 #include <math.h>
 #include <string.h>
 
@@ -581,7 +835,12 @@ cat > "$D/city.c" <<'ZP_END_OF_FILE'
 #define WALK_R 320                       /* WALK_TRY's margin */
 #define BLD_R 256                        /* draw_bld's cull radius */
 #define SCREEN_W 256
-#define MAXV 16                          /* a clipped face's corners: 4 + one a plane at most */
+#define FIG_MARGIN 2                     /* a figure cell with no record found: this many cells round it, */
+#define FIG_TOP 2048                     /*   up to this far above the camera (flying ghosts, the devil) */
+#define FIG_PX 2                         /* a figure's rectangle: this many pixels more each side */
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 /* a face's corners: index = x + 2 z + 4 top; faces -X, +X, -Z, +Z, roof */
 static const int FACES[5][4] = {{0, 2, 6, 4}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 3, 7, 6}, {4, 5, 7, 6}};
@@ -596,7 +855,7 @@ typedef struct {
     int on;                              /* the plane it was clipped onto, or 0 */
 } V;
 
-void view_init(View *v, const Header *h)
+void view_init(View *v, const Header *h, int own_trig)
 {
     v->grid = h->grid;
     v->view_h = h->view_h;
@@ -607,30 +866,49 @@ void view_init(View *v, const Header *h)
     v->r = h->view_r;
     v->cx = (int)(h->cam_x >> 16);
     v->cz = (int)(h->cam_z >> 16);
-    v->ux = (int)(h->cam_x >> 8 & 0xFFFF);
-    v->uz = (int)(h->cam_z >> 8 & 0xFFFF);
     v->uy = h->cam_y;
-    v->pitched = h->pitch != 0;
-    v->sy = h->sin_y / 256.0;
-    v->cyw = h->cos_y / 256.0;
-    v->sp = h->sin_p / 256.0;
-    v->cp = h->cos_p / 256.0;
+    if (own_trig) {
+        v->ux = (h->cam_x & 0xFFFFFF) / 256.0;
+        v->uz = (h->cam_z & 0xFFFFFF) / 256.0;
+        double yaw = (h->yaw + h->yaw_frac / 256.0) * 2 * M_PI / 256;
+        double pitch = (h->pitch + h->pitch_frac / 256.0) * 2 * M_PI / 256;
+        v->sy = sin(yaw);
+        v->cyw = cos(yaw);
+        v->sp = sin(pitch);
+        v->cp = cos(pitch);
+        v->pitched = h->pitch != 0 || h->pitch_frac != 0;
+        double hz = v->cy + 128 * tan(pitch);  /* (as gentables.py's hztab) */
+        v->horizon = hz < 0 ? 0 : hz > v->view_h ? v->view_h : (int)(hz + 0.5);
+    } else {
+        v->ux = (int)(h->cam_x >> 8 & 0xFFFF);
+        v->uz = (int)(h->cam_z >> 8 & 0xFFFF);
+        v->sy = h->sin_y / 256.0;
+        v->cyw = h->cos_y / 256.0;
+        v->sp = h->sin_p / 256.0;
+        v->cp = h->cos_p / 256.0;
+        v->pitched = h->pitch != 0;
+        v->horizon = h->horizon;
+    }
     v->cull_c = v->cp - fabs(v->sp) / 2;
 }
 
-static void yaw_space(const View *v, int dx, int dz, double *X, double *Z1)
+static void yaw_space(const View *v, double dx, double dz, double *X, double *Z1)
 {
-    *X = (double)dx * v->cyw - (double)dz * v->sy;
-    *Z1 = (double)dx * v->sy + (double)dz * v->cyw;
+    *X = dx * v->cyw - dz * v->sy;
+    *Z1 = dx * v->sy + dz * v->cyw;
+}
+
+static P3 camera_space_d(const View *v, double x, double y, double z)
+{
+    double X, Z1, dy = y - v->uy;
+    yaw_space(v, x - v->ux, z - v->uz, &X, &Z1);
+    P3 p = {X, dy * v->cp - Z1 * v->sp, dy * v->sp + Z1 * v->cp};
+    return p;
 }
 
 static P3 camera_space(const View *v, int x, int y, int z)
 {
-    double X, Z1;
-    int dy = y - v->uy;
-    yaw_space(v, x - v->ux, z - v->uz, &X, &Z1);
-    P3 p = {X, (double)dy * v->cp - Z1 * v->sp, (double)dy * v->sp + Z1 * v->cp};
-    return p;
+    return camera_space_d(v, x, y, z);
 }
 
 static int outcode(const View *v, P3 p)
@@ -744,7 +1022,7 @@ static int covered(const City *c, int i, int j, int h)
 static int walk_out(const View *v, int i, int j)
 {
     double X, Z1;
-    yaw_space(v, i * CELL + 128 - v->ux, j * CELL + 128 - v->uz, &X, &Z1);
+    yaw_space(v, (i * CELL + 128) - v->ux, (j * CELL + 128) - v->uz, &X, &Z1);
     if (v->pitched)
         return Z1 + WALK_R < 0;
     return fabs(X) - Z1 >= WALK_R;
@@ -753,40 +1031,91 @@ static int walk_out(const View *v, int i, int j)
 static int bld_out(const View *v, int i, int j)
 {
     double X, Z1;
-    yaw_space(v, i * CELL + 128 - v->ux, j * CELL + 128 - v->uz, &X, &Z1);
+    yaw_space(v, (i * CELL + 128) - v->ux, (j * CELL + 128) - v->uz, &X, &Z1);
     return fabs(X) * (v->pitched ? v->cull_c : 1) - Z1 - BLD_R >= 0;
 }
 
-/* the list being written: into buf, its length len (past cap: still counted, so a full list is told) */
-typedef struct {
-    uint8_t *buf;
-    size_t cap, len;
-    int polys, bad;
-} Out;
-
-static void put(Out *o, uint8_t b)
+static Entry *add(Frame *f)
 {
-    if (o->len < o->cap)
-        o->buf[o->len] = b;
-    o->len++;
+    if (f->n >= f->cap) {
+        f->full = 1;
+        return NULL;
+    }
+    return &f->e[f->n++];
 }
 
-static void emit(Out *o, int col, const uint8_t (*pts)[2], int n)
+static void emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
 {
-    if (n < 1 || n > 15) {
-        o->bad = 1;
+    Entry *e = add(f);
+    if (!e)
         return;
+    e->kind = E_POLY;
+    e->col = (uint8_t)col;
+    e->roof = (uint8_t)roof;
+    e->n = (uint8_t)(n > MAXV ? MAXV : n);
+    int x0 = 255, x1 = 0, y0 = 255, y1 = 0;
+    for (int k = 0; k < e->n; k++) {
+        e->pts[k][0] = pts[k][0];
+        e->pts[k][1] = pts[k][1];
+        if (pts[k][0] < x0) x0 = pts[k][0];
+        if (pts[k][0] > x1) x1 = pts[k][0];
+        if (pts[k][1] < y0) y0 = pts[k][1];
+        if (pts[k][1] > y1) y1 = pts[k][1];
     }
-    put(o, (uint8_t)n);
-    put(o, (uint8_t)col);
-    for (int k = 0; k < n; k++) {
-        put(o, pts[k][0]);
-        put(o, pts[k][1]);
-    }
-    o->polys++;
+    if (n > MAXV)
+        e->n = (uint8_t)n;               /* (too many: told by encode) */
+    e->x0 = (uint8_t)x0;
+    e->x1 = (uint8_t)x1;
+    e->y0 = (uint8_t)y0;
+    e->y1 = (uint8_t)y1;
+    f->polys++;
 }
 
-static void building(const View *v, const City *c, int i, int j, int byte, Out *o)
+/* The screen rectangle of the box xa..xb, ya..yb, za..zb, into (lo, hi) as (x0, y0, x1, y1), widened; the
+ * whole view if any of it is behind the near plane */
+static void box_rect(const View *v, double xa, double xb, double ya, double yb, double za, double zb, int *r)
+{
+    double xs[2] = {xa, xb}, ys[2] = {ya, yb}, zs[2] = {za, zb};
+    for (int k = 0; k < 8; k++) {
+        P3 p = camera_space_d(v, xs[k & 1], ys[k >> 2], zs[k >> 1 & 1]);
+        if (p.Z < v->nr) {
+            r[0] = 0;
+            r[1] = 0;
+            r[2] = SCREEN_W - 1;
+            r[3] = v->view_h - 1;
+            return;
+        }
+        int x = 128 + scaled(p.X, p.Z), y = v->cy - scaled(p.Y, p.Z);
+        if (x - FIG_PX < r[0]) r[0] = x - FIG_PX;
+        if (y - FIG_PX < r[1]) r[1] = y - FIG_PX;
+        if (x + FIG_PX > r[2]) r[2] = x + FIG_PX;
+        if (y + FIG_PX > r[3]) r[3] = y + FIG_PX;
+    }
+}
+
+/* A figure cell's rectangle on the screen at most: its figures' boxes (where they are, their height and width),
+ * or with none found the box FIG_MARGIN cells round it, from the ground to FIG_TOP above the camera */
+static void fig_rect(const View *v, const City *c, int i, int j, Entry *e)
+{
+    int r[4] = {100000, 100000, -100000, -100000}, found = 0;
+    int cell = j * v->grid + i;
+    for (int k = 0; k < c->nfigs; k++) {
+        const Fig *f = &c->figs[k];
+        if (f->cell != cell)
+            continue;
+        box_rect(v, f->x - f->hw, f->x + f->hw, f->y, f->y + f->h, f->z - f->hw, f->z + f->hw, r);
+        found = 1;
+    }
+    if (!found)
+        box_rect(v, (i - FIG_MARGIN) * CELL, (i + 1 + FIG_MARGIN) * CELL, 0, (v->uy > 0 ? v->uy : 0) + FIG_TOP,
+                 (j - FIG_MARGIN) * CELL, (j + 1 + FIG_MARGIN) * CELL, r);
+    e->x0 = (uint8_t)clampi(r[0], 0, SCREEN_W - 1);
+    e->y0 = (uint8_t)clampi(r[1], 0, v->view_h - 1);
+    e->x1 = (uint8_t)clampi(r[2], 0, SCREEN_W - 1);
+    e->y1 = (uint8_t)clampi(r[3], 0, v->view_h - 1);
+}
+
+static void building(const View *v, const City *c, int i, int j, int byte, Frame *o)
 {
     if (bld_out(v, i, j))
         return;
@@ -795,7 +1124,7 @@ static void building(const View *v, const City *c, int i, int j, int byte, Out *
     int wall = v->wall && (i == 0 || i == g - 1 || j == 0 || j == g - 1);
     if (wall)
         h = v->uy;
-    int x0 = i * CELL, x1 = (i + 1) * CELL, z0 = j * CELL, z1 = (j + 1) * CELL;
+    int x0 = i * CELL, x1 = (i + 1) * CELL, z0 = j * CELL, z1 = (j + 1) * CELL;   /* (vs the camera: doubles) */
     int vis = 0;
     if (v->ux < x0) vis |= 1;
     if (x1 < v->ux) vis |= 2;
@@ -811,8 +1140,8 @@ static void building(const View *v, const City *c, int i, int j, int byte, Out *
     int base = c->col[(j - c->j0) * g + i] & 0xFC;
     int col_x = base | SHADE_FACE, col_z = base | SHADE_FACE;
     if ((vis & 3) && (vis & 12)) {       /* an X and a Z side: the one seen less squarely darker */
-        int dx = (vis & 1) ? x0 - v->ux : v->ux - x1;
-        int dz = (vis & 4) ? z0 - v->uz : v->uz - z1;
+        double dx = (vis & 1) ? x0 - v->ux : v->ux - x1;
+        double dz = (vis & 4) ? z0 - v->uz : v->uz - z1;
         if (dz < dx)
             col_z = base;
         else
@@ -855,7 +1184,7 @@ static void building(const View *v, const City *c, int i, int j, int byte, Out *
             for (int k = 0; k < n; k++)
                 project(v, poly[k].p, poly[k].on, pts[k]);
         }
-        emit(o, cols[f], (const uint8_t (*)[2])pts, n);
+        emit(o, cols[f], f == 4, (const uint8_t (*)[2])pts, n);
     }
 }
 
@@ -865,9 +1194,9 @@ static int row_at(int c, int r, int k)
     return k < r ? c - r + k : c + r - (k - r);
 }
 
-int city_frame(const View *v, const City *c, uint8_t *out, size_t cap, int *polys)
+void city_frame(const View *v, const City *c, Frame *o)
 {
-    Out o = {out, cap, 0, 0, 0};
+    o->n = o->full = o->polys = 0;
     int r = v->r, n = 2 * r + 1;
     for (int kj = 0; kj < n; kj++) {
         int j = row_at(v->cz, r, kj);
@@ -882,22 +1211,286 @@ int city_frame(const View *v, const City *c, uint8_t *out, size_t cap, int *poly
             if (code == v->vd)
                 continue;                /* out of bounds: never drawn, nor its figures */
             if (code)
-                building(v, c, i, j, byte, &o);
+                building(v, c, i, j, byte, o);
             if (byte & (CELL_ZOMBIE | CELL_HUMAN)) {
-                int idx = j * v->grid + i;
-                put(&o, LIST_FIG);
-                put(&o, idx & 255);
-                put(&o, idx >> 8 & 255);
+                Entry *e = add(o);
+                if (e) {
+                    e->kind = E_FIG;
+                    e->idx = (uint16_t)(j * v->grid + i);
+                    fig_rect(v, c, i, j, e);
+                }
             }
         }
     }
-    put(&o, LIST_END);
-    *polys = o.polys;
-    if (o.bad)
+}
+
+/* draw_dots: a corner (i, j) has cells (i-1, j-1), (i, j-1) above and (i-1, j), (i, j) below; it's drawn if all
+ * four are open (a road, out of bounds or off the map; a building or the base cell touching it always covers it)
+ * and the ground point is in view: |X| c < Z1 (c = cull_c pitched, 1 level), then no outcode */
+static int open_cell(const City *c, int i, int j)
+{
+    int b = code_at(c, i, j);
+    if (b < 0)
+        return 1;
+    int code = b & CELL_CODE;
+    return code == 0 || code == c->v->vd;
+}
+
+void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf)
+{
+    int g = v->grid;
+    for (int j = v->cz - dot_r; j <= v->cz + dot_r + 1; j++) {
+        if (j < 0 || j > g)
+            continue;
+        for (int i = v->cx - dot_r; i <= v->cx + dot_r + 1; i++) {
+            if (i < 0 || i > g)
+                continue;
+            if (!open_cell(c, i - 1, j - 1) || !open_cell(c, i, j - 1) || !open_cell(c, i - 1, j) ||
+                !open_cell(c, i, j))
+                continue;
+            double X, Z1;
+            yaw_space(v, i * CELL - v->ux, j * CELL - v->uz, &X, &Z1);
+            if (fabs(X) * (v->pitched ? v->cull_c : 1) - Z1 >= 0)
+                continue;
+            P3 p = camera_space(v, i * CELL, 0, j * CELL);
+            if (outcode(v, p))
+                continue;
+            uint8_t xy[2];
+            project(v, p, 0, xy);
+            buf[xy[1] * 256 + xy[0]] = (uint8_t)col;
+        }
+    }
+}
+ZP_END_OF_FILE
+cat > "$D/fill.c" <<'ZP_END_OF_FILE'
+/* The polygons filled as the Z80 fills them (city.asm's fill_poly: every edge walked with the same integer DDA
+ * into one of two tables, downward edges into TA and upward ones into TB, then each row filled between them), and
+ * the lists for the Z80.
+ *
+ * With the Pi drawing the view, the Z80 still draws the figures (zombie_cell, human_cell), and in the painter's
+ * order a figure goes between the buildings behind it and those in front.  So the figures' list is a
+ * subsequence of the whole list, in order:
+ *   - occlusion first: a polygon that owns no pixel of the Pi's finished picture (wholly hidden by nearer ones)
+ *     is left out, and so is a figure cell whose rectangle is wholly covered by polygons after it (the figure
+ *     can't show);
+ *   - then every figure cell, and every visible polygon after one that touches a "dirty" 8 x 8 tile of the
+ *     screen, one a figure (at most its rectangle, Entry.x0..y1) or a polygon already in the list may have
+ *     drawn on; each one in the list makes its own tiles dirty.
+ * So from the moment a tile turns dirty, everything visible after that touches it is drawn again by the Z80 in
+ * order over the Pi's picture: the tile ends up just as the whole list would leave it (a hidden polygon left
+ * out only ever drew where later ones draw over it). */
+#include <string.h>
+
+#include "piaccel.h"
+
+/* ---- the whole list (city.py's encode) ---- */
+
+static size_t poly_bytes(const Entry *e)
+{
+    return 2 + 2 * (size_t)e->n;
+}
+
+static int put_poly(const Entry *e, int grey, uint8_t *out, size_t cap, size_t *len)
+{
+    if (e->n < 1 || e->n > 15)
         return -2;
-    if (o.len > cap)
+    if (*len + poly_bytes(e) > cap)
         return -1;
-    return (int)o.len;
+    out[(*len)++] = e->n;
+    out[(*len)++] = (grey >= 0 && e->roof) ? (uint8_t)grey : e->col;
+    for (int k = 0; k < e->n; k++) {
+        out[(*len)++] = e->pts[k][0];
+        out[(*len)++] = e->pts[k][1];
+    }
+    return 0;
+}
+
+static int put_fig(const Entry *e, uint8_t *out, size_t cap, size_t *len)
+{
+    if (*len + 3 > cap)
+        return -1;
+    out[(*len)++] = LIST_FIG;
+    out[(*len)++] = e->idx & 255;
+    out[(*len)++] = e->idx >> 8;
+    return 0;
+}
+
+static int finish(const Frame *f, uint8_t *out, size_t cap, size_t len)
+{
+    if (f->full || len + 1 > cap)
+        return -1;
+    out[len++] = LIST_END;
+    return (int)len;
+}
+
+int encode_list(const Frame *f, uint8_t *out, size_t cap)
+{
+    size_t len = 0;
+    int bad = 0;
+    for (int k = 0; k < f->n; k++) {
+        const Entry *e = &f->e[k];
+        int r = e->kind == E_POLY ? put_poly(e, -1, out, cap, &len) : put_fig(e, out, cap, &len);
+        if (r == -2)
+            bad = 1;                     /* (as city.py: told after the rest) */
+        else if (r == -1)
+            return bad ? -2 : -1;
+    }
+    return bad ? -2 : finish(f, out, cap, len);
+}
+
+#define TILE 8
+#define TW (256 / TILE)
+#define TH (192 / TILE)
+
+static int rect_dirty(const uint8_t *dirty, const Entry *e)
+{
+    for (int ty = e->y0 / TILE; ty <= e->y1 / TILE; ty++)
+        for (int tx = e->x0 / TILE; tx <= e->x1 / TILE; tx++)
+            if (dirty[ty * TW + tx])
+                return 1;
+    return 0;
+}
+
+static void rect_mark(uint8_t *dirty, const Entry *e)
+{
+    for (int ty = e->y0 / TILE; ty <= e->y1 / TILE; ty++)
+        for (int tx = e->x0 / TILE; tx <= e->x1 / TILE; tx++)
+            dirty[ty * TW + tx] = 1;
+}
+
+/* a figure cell (entry k) wholly hidden: every pixel of its rectangle drawn last by a polygon after it */
+static int fig_hidden(const Entry *e, int k, int view_h, const uint16_t *owner)
+{
+    if (e->y0 >= view_h)
+        return 1;
+    int y1 = e->y1 < view_h ? e->y1 : view_h - 1;
+    for (int y = e->y0; y <= y1; y++)
+        for (int x = e->x0; x <= e->x1; x++)
+            if (owner[y * 256 + x] <= (unsigned)k + 1)
+                return 0;
+    return 1;
+}
+
+/* the polygons that own a pixel of the picture */
+static void owners(const Frame *f, int view_h, const uint16_t *owner, uint8_t *seen)
+{
+    memset(seen, 0, (size_t)f->n);
+    for (int p = 0; p < view_h * 256; p++)
+        if (owner[p])
+            seen[owner[p] - 1] = 1;
+}
+
+int encode_visible(const Frame *f, int view_h, const uint16_t *owner, uint8_t *out, size_t cap, int *figs,
+                   int *polys)
+{
+    static uint8_t seen[MAX_ENTRIES];
+    owners(f, view_h, owner, seen);
+    size_t len = 0;
+    *figs = *polys = 0;
+    for (int k = 0; k < f->n; k++) {
+        const Entry *e = &f->e[k];
+        int r = 0;
+        if (e->kind == E_FIG) {
+            if (fig_hidden(e, k, view_h, owner))
+                continue;
+            r = put_fig(e, out, cap, &len);
+            (*figs)++;
+        } else if (seen[k]) {
+            r = put_poly(e, -1, out, cap, &len);
+            (*polys)++;
+        }
+        if (r)
+            return r;
+    }
+    return finish(f, out, cap, len);
+}
+
+int encode_figs(const Frame *f, int view_h, int grey, const uint16_t *owner, uint8_t *out, size_t cap,
+                int *figs, int *polys)
+{
+    static uint8_t seen[MAX_ENTRIES];    /* a polygon owns a pixel of the picture */
+    uint8_t dirty[TW * TH];
+    owners(f, view_h, owner, seen);
+    memset(dirty, 0, sizeof dirty);
+    int any = 0;
+    size_t len = 0;
+    *figs = *polys = 0;
+    for (int k = 0; k < f->n; k++) {
+        const Entry *e = &f->e[k];
+        int r = 0;
+        if (e->kind == E_FIG) {
+            if (fig_hidden(e, k, view_h, owner))
+                continue;                /* behind buildings: not drawn at all */
+            rect_mark(dirty, e);
+            any = 1;
+            r = put_fig(e, out, cap, &len);
+            (*figs)++;
+        } else if (any && seen[k] && rect_dirty(dirty, e)) {
+            rect_mark(dirty, e);
+            r = put_poly(e, grey, out, cap, &len);
+            (*polys)++;
+        }
+        if (r)
+            return r;
+    }
+    return finish(f, out, cap, len);
+}
+
+/* ---- filling (fill_poly) ---- */
+
+static uint8_t TA[256], TB[256];         /* as the Z80's tables, kept from polygon to polygon */
+
+/* walk_edge: (xa, ya) -> (xb, yb), yb > ya, every row's x into t: xa + floor((k |dx| + dy / 2) / dy) towards xb,
+ * the end exact (the Z80's biased accumulator, in closed form) */
+static void walk(int xa, int ya, int xb, int yb, uint8_t *t)
+{
+    int dy = yb - ya, dx = xb - xa, adx = dx < 0 ? -dx : dx;
+    for (int k = 0; k <= dy; k++) {
+        int off = (k * adx + dy / 2) / dy;
+        t[(ya + k) & 255] = (uint8_t)(dx < 0 ? xa - off : xa + off);
+    }
+}
+
+static void fill_one(const Entry *e, int view_h, uint8_t col, uint16_t who, uint8_t *buf, uint16_t *owner)
+{
+    int n = e->n, lo = 255, hi = 0;
+    for (int k = 0; k < n; k++) {
+        if (e->pts[k][1] < lo) lo = e->pts[k][1];
+        if (e->pts[k][1] > hi) hi = e->pts[k][1];
+    }
+    if (lo == hi)
+        return;                          /* zero height */
+    if (lo >= view_h)
+        return;
+    int y1 = hi < view_h - 1 ? hi : view_h - 1;
+    for (int k = 0; k < n; k++) {
+        int xa = e->pts[k][0], ya = e->pts[k][1];
+        int xb = e->pts[(k + 1) % n][0], yb = e->pts[(k + 1) % n][1];
+        if (ya == yb)
+            continue;                    /* horizontal */
+        if (ya < yb)
+            walk(xa, ya, xb, yb, TA);
+        else
+            walk(xb, yb, xa, ya, TB);
+    }
+    for (int y = lo; y <= y1; y++) {
+        int a = TA[y], b = TB[y];
+        int l = a < b ? a : b, r = a < b ? b : a;
+        memset(buf + y * 256 + l, col, (size_t)(r - l + 1));
+        for (int x = l; x <= r; x++)
+            owner[y * 256 + x] = who;
+    }
+}
+
+void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *owner)
+{
+    memset(owner, 0, (size_t)view_h * 256 * sizeof *owner);
+    for (int k = 0; k < f->n; k++) {
+        const Entry *e = &f->e[k];
+        if (e->kind != E_POLY)
+            continue;
+        fill_one(e, view_h, (grey >= 0 && e->roof) ? (uint8_t)grey : e->col, (uint16_t)(k + 1), buf, owner);
+    }
 }
 ZP_END_OF_FILE
 cat > "$D/spi.c" <<'ZP_END_OF_FILE'

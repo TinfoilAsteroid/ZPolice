@@ -8,7 +8,7 @@ sending to the Pi; docs/PI_HOWTO.md).
     release/zpolice.nex
     release/ZPDATA/...
     release/MANUAL.txt
-    release/pi/piaccel.sh, release/pi/c/...
+    release/pi/piaccel.sh, release/pi/c/..., release/pi/piaccel (the program built)
 
     python tools/make_release.py          the release folder
     python tools/make_release.py debug [name]
@@ -49,7 +49,9 @@ def game_files():
     missing = [f for f in need if not os.path.exists(os.path.join(DATA, f))]
     if missing:
         raise SystemExit(f"ZPDATA: missing {', '.join(missing[:8])}")
-    return need + sorted(os.path.basename(p) for p in glob.glob(os.path.join(DATA, "LEVEL*.ZPP")))
+    pi = [f for f in ("PIVER.ZPD", "PIUP.ZPD") if os.path.exists(os.path.join(DATA, f))]  # (the Pi's program:
+    #                                                         tools/pi_build.py, with Zig)
+    return need + sorted(os.path.basename(p) for p in glob.glob(os.path.join(DATA, "LEVEL*.ZPP"))) + pi
 
 
 def clear_release(out=RELEASE):
@@ -75,6 +77,9 @@ def pi_files(out):
     shutil.copy2(pi_shar.OUT, os.path.join(out, "pi", "piaccel.sh"))
     for f in pi_shar.FILES:
         shutil.copy2(os.path.join(PI_C, f), os.path.join(out, "pi", "c", f))
+    built = os.path.join(ROOT, "pi", "bin", "piaccel")     # (cross-compiled: tools/pi_build.py)
+    if os.path.exists(built):
+        shutil.copy2(built, os.path.join(out, "pi", "piaccel"))
     return len(pi_shar.FILES)
 
 

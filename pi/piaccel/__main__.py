@@ -1,4 +1,4 @@
-"""On the Pi: python3 -m piaccel [--hz 3000000] [--quiet]
+"""On the Pi: python3 -m piaccel [--hz 4000000] [--quiet]
 
 Waits for Z-Police (a PI_ACCEL build) to start, marks itself present in the mailbox and does each frame's city maths.
 Needs SPI on (dtparam=spi=on) and python3-spidev; run it from the pi folder (the one holding piaccel)."""
@@ -13,7 +13,8 @@ from .transport import SpiTransport
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="piaccel")
-    ap.add_argument("--hz", type=int, default=3_000_000, help="SPI clock (NextTang's clean figure: 3 MHz)")
+    ap.add_argument("--hz", type=int, default=4_000_000, help="SPI clock (4 MHz: the fastest found "
+                    "reliable on a real Next; the Pi gives the nearest it can at or below it)")
     ap.add_argument("--bus", type=int, default=0)
     ap.add_argument("--device", type=int, default=0)
     ap.add_argument("--quiet", action="store_true")

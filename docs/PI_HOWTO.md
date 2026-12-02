@@ -1,7 +1,7 @@
 # How to: the Pi accelerator's C program on the Next's Pi (AlpineNext)
 
-This gets `pi/c` (the C version of the Pi accelerator, see [PIACCEL.md](PIACCEL.md)) from the Next's SD card onto
-the Pi Zero on the accelerator header, compiled there, and running.
+This gets `pi/c` (the C version of the Pi accelerator, see [PIACCEL.md](PIACCEL.md)) running on the Pi Zero on the
+accelerator header: by the game itself (the easy way), or by hand, compiled on the Pi.
 
 The Pi runs **AlpineNext**, the replacement for NextPi (the Next's FAQ: "AlpineNext - the KS3 replacement for
 NextPi"). AlpineNext is Alpine Linux: unlike NextPi it can install packages (`apk`), so the Pi can compile the
@@ -10,6 +10,31 @@ program itself, and its `.p3` dot command uploads files to the Pi and runs comma
 **Untested:** written from AlpineNext's own notes (`AlpineNext/README.md` and `AlpineNext/AlpineNext.md` in the
 Next distribution, AlpineNext 0.4 to 0.5.2). Nothing here has been tried on a real Next and Pi yet; where a step is
 unsure it says so.
+
+## The easy way: the game does it (from 2026-12-02)
+
+The PI_ACCEL build sends the program and starts it itself, at start-up, over the Pi's UART to AlpineNext's shell
+(`pi_deploy.asm`): no compiler on the Pi, no network, no typing.
+
+1. `build.bat hardware pi` (or `pi`) cross-compiles the program on the PC with Zig (`tools/pi_build.py`, Zig in
+   `C:\zig`) and puts it in `ZPDATA` as `PIVER.ZPD` and `PIUP.ZPD`; `debug/` (or `release/`) has them.
+2. Copy the folder to the Next's SD card as usual.
+3. Switch on with AlpineNext on the Pi and **let the Pi boot** (20 to 30 seconds) before loading the game.
+4. Load `zpolice_pihw.nex`. At start-up it finds the Pi's shell (trying AlpineNext's 8 UART speeds), checks
+   whether this version is already in `/ram`, sends it if not (the border changes colour with each 1.2K sent:
+   about 7 seconds at 115200 baud, under a second at 2M), starts it, checks it runs, and waits for it to mark the
+   mailbox. With no Pi answering it carries on after about 0.8 s, and the Z80 draws as usual.
+
+It runs as `/ram/piaccel --quiet`, its log in `/ram/piaccel.log`. `/ram` is lost when the Pi is switched off, so
+it's sent again after that (and whenever the game's version of it changes). SPI must be on, as AlpineNext's own
+SPI tools need (`/dev/spidev0.0`; step 5 below if not), and nothing else should be using the SPI or the UART
+(AlpineNext's dashboard's Debug and Monitor tabs, `.fileserv`).
+
+*Unsure until tried on the real thing:* that AlpineNext's shell is waiting on the UART at start-up as `.p3 -i`
+finds it, that `stty -echo` and busybox's `base64 -d`, `md5sum`, `pkill` and `pgrep` behave as expected, and the
+UART speed it's set to. If it doesn't start, the steps below do the same by hand.
+
+## By hand: compiling on the Pi
 
 ## What you need
 
@@ -125,6 +150,11 @@ From NextBASIC (`.p3 -c` runs a command in the Pi's login shell):
 .p3 -c /root/zpolice/piaccel --quiet > /ram/piaccel.log 2>&1 &
 ```
 
+By default it does the maths and works out what's hidden, and the Z80 draws only what shows. The SPI runs at
+4 MHz by default, the fastest found reliable (`--hz` to change it). `--fill` has it draw the whole view itself and
+send it over (32K a frame: too slow at 4 MHz, about 8 fps; `--grey-roofs` with it shows its roofs grey);
+`--no-cull` sends the whole list; `--z80-trig` uses the Z80's sines and cosines instead of its own.
+
 The `&` leaves it running in the background, and the log keeps its output off the UART. Then load Z-Police (the
 PI_ACCEL build). Either can start first: the program waits for the game's mailbox, marks itself present and then
 does every frame's city maths; if it isn't there the Z80 draws as usual.
@@ -148,7 +178,8 @@ and send it with `.p3 -S runpi.sh` (it uploads to `/ram` and makes it executable
 
 - The log is empty with `--quiet` unless something went wrong. Without `--quiet` it shows `attached` when the
   game starts and a line every 50 frames: the frames done, the last one's time on the Pi in ms, its polygons and
-  any errors.
+  any errors. With `--quiet` off the line also splits the time into the maths and drawing and the sending of
+  the view, and says how many figure cells and polygons it left for the Z80.
 - The dashboard's Processes tab shows it too (and can stop it).
 - To stop it: `.p3 -e pkill piaccel`.
 

@@ -57,6 +57,7 @@ if not "%HW%"=="" if not "%RUN%"=="" (
 python gengraphics.py || exit /b 1
 python gentables.py || exit /b 1
 python tools\pi_shar.py || exit /b 1
+python tools\pi_build.py || exit /b 1
 "%SJASM%" --zxnext --nologo %DEFS% --sym=%NAME%.sym  --msg=all --color=auto --lst=%NAME%.txt zpolice.asm || exit /b 1
 
 if "%TESTS%"=="1" python tests\run_tests.py || exit /b 1

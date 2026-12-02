@@ -12,7 +12,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "pi", "c")
 OUT = os.path.join(SRC, "piaccel.sh")
-FILES = ("Makefile", "piaccel.h", "main.c", "protocol.c", "accel.c", "city.c", "spi.c", "pipe.c")
+FILES = ("Makefile", "piaccel.h", "main.c", "protocol.c", "accel.c", "city.c", "fill.c", "spi.c", "pipe.c")
 MARK = "ZP_END_OF_FILE"
 
 

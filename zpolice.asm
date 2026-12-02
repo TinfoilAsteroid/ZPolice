@@ -1008,7 +1008,10 @@ start:
         nextreg OCC_MMU,PAGE_OCC0       ; counts the code before it)
     IFDEF PI_ACCEL
         call pi_init                    ; the Pi debug interface on, no Pi
-    ENDIF                               ; yet (piaccel.asm)
+                                        ; yet (piaccel.asm)
+        nextreg LOGIC_MMU,PAGE_PIDEPLOY ; the Pi's program sent over its
+        call pi_deploy                  ; UART and started, if there's a Pi
+    ENDIF                               ; (pi_deploy.asm)
         nextreg CODE_MMU,PAGE_INPUT     ; the extended keys only in their own
         call kbd_double_on              ; banks (BREAK, the pause key, not
                                         ; also CAPS SHIFT + SPACE, fire)
@@ -1245,11 +1248,19 @@ main_loop:
     ENDIF
         nextreg CODE_MMU,PAGE_CITY      ; Layer 2 drawing code at $E000
         nextreg CITY2_MMU,PAGE_CITY2    ; and more at $8000, over the ULA
+    IFDEF PI_ACCEL
+        call pi_clear                   ;   screen; unless the Pi draws it
+    ELSE
         call clear_screen               ;   screen (city2.asm)
+    ENDIF
     IFDEF DRAW_FPS
         call vtick
     ENDIF
+    IFDEF PI_ACCEL
+        call pi_dots
+    ELSE
         call draw_dots
+    ENDIF
     IFDEF DRAW_FPS
         call vtick
     ENDIF
@@ -2916,10 +2927,28 @@ pi_mailbox:
         ELSE
         db GRID, VIEW_H, VIEW_CY, NEAR, VOID_CODE, 0
         ENDIF
+        db 0, PAGE_L2_B, MAP_GHOST_MID  ; Horizon, CanvasPage, Grey
+        IFDEF SKY_IS_WALL
+        db WALL_FAMILY*4+SHADE_FACE     ; Sky (the wall: clear_screen's)
+        ELSE
+        db SKY_COL
+        ENDIF
+        db GROUND_COL, DOT_COL, VIEW_R-1        ; Ground, Dot, DotR
+        ds PIMB_FIG_PAGE - ($ - pi_mailbox), 0
+        db PAGE_ZOMBIE
+        dw zombies - ZOMBIE_ADDR, humans - ZOMBIE_ADDR
+        db NMON, ZREC, HUMAN_MAX, HREC
         ds PIMB_LIST - ($ - pi_mailbox), 0
         db PI_LIST_END
-        ASSERT pi_mailbox + PIMB_FLAGS + 1 <= pi_mailbox + PIMB_CAMERA
+        ASSERT PIMB_GREY == PIMB_FLAGS + 3 && PIMB_DOT_R < PIMB_CAMERA
+        ASSERT PIMB_HREC < PIMB_LIST && PIMB_STATS + 8 <= PIMB_HTAB
         ASSERT city_map - TABLES_ADDR < MEMBANK_SIZE && city_col - TABLES_ADDR < MEMBANK_SIZE
+
+        MMU LOGIC_SLOT e, PAGE_PIDEPLOY, LOGIC_ADDR
+        ORG LOGIC_ADDR
+        INCLUDE "pi_deploy.asm"         ; the Pi's program sent and started
+        DISPLAY "Pi deploy end:",/A,$
+        ASSERT $ <= LOGIC_ADDR + MEMBANK_SIZE
     ENDIF
 
 ;------------------------------------------------------------------------------

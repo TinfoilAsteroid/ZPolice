@@ -64,6 +64,7 @@ class Cpu:
         self.alt = [0] * 8
         self.t = 0
         self.nr_sel = 0
+        self.uart = None                # a device on the UART (port_in, port_out), or none
         self.nextreg = {}
         self.keys = set()
         self.joy = {}                   # Kempston / Mega Drive ports $1F, $37: byte, 1 = pressed
@@ -176,6 +177,10 @@ class Cpu:
             return v | 0xE0
         if lo in (0x1F, 0x37):                  # joysticks (Kempston / Mega Drive)
             return self.joy.get(lo, 0)
+        if port in (0x133B, 0x143B, 0x153B, 0x163B):  # the UART: a device on it (self.uart), or
+            if self.uart:                           # nothing: Tx always empty, nothing to read
+                return self.uart.port_in(port)
+            return 0x10 if port == 0x133B else 0
         if port == 0x243B:                      # the selected NextReg
             return self.nr_sel
         if port == 0x253B:
@@ -354,6 +359,10 @@ class Cpu:
         if (port & 0xFF) == 0x5B:       # sprite pattern bytes
             self.spr_pat[self.spr_pidx] = v
             self.spr_pidx = (self.spr_pidx + 1) & 0x3FFF
+            return
+        if port in (0x133B, 0x143B, 0x153B, 0x163B):
+            if self.uart:
+                self.uart.port_out(port, v)
             return
         if port == 0x243B:
             self.nr_sel = v

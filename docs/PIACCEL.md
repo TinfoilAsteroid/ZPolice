@@ -165,6 +165,45 @@ Without a Pi, or with one that stops answering, the Z80 draws the city itself (`
 
 The game logic doesn't run again until the list is drawn, so the map doesn't change under the Pi.
 
+### The program sent and started by the game (from 2026-12-02)
+
+`tools/pi_build.py` cross-compiles `pi/c` on the PC with Zig (`zig cc -target arm-linux-musleabihf -mcpu=arm1176jzf_s -static`: a 58K program for any Pi on the Next) into `pi/bin/piaccel`, and writes `ZPDATA/PIVER.ZPD` (a shell line: this version in `/ram` already?) and `ZPDATA/PIUP.ZPD` (the shell lines that write it to `/ram/piaccel`: base64 in 16-line chunks, each acknowledged, then an md5 check). At start-up `pi_deploy` (page 97) finds AlpineNext's shell on the Pi's UART (`$133B` to `$163B`; the speed from each of AlpineNext's 8, the prescaler from NextReg `$11`'s clock), sends what's needed, starts the program in the background and waits for the mailbox's Present byte: `pd_state` 4 when it's running, 1 when no shell answered. The answers it waits for are printed as `echo ZP$((a+b))X`, so the shell's echo of the command is never taken for one. `tests/test_piaccel.py` runs it against a fake AlpineNext shell on nexsim's UART (`test_deploy`, `test_deploy_no_pi`); docs/PI_HOWTO.md has the steps.
+
+### The default: the maths and the occlusion (pi/c, from 2026-12-02)
+
+On a real Next the Pi debug link was found reliable only up to about **4 MHz**, where sending the whole view (32K) took most of a 115 ms frame: about 8 fps, half the Z80's own rate. So the C program's default is back to the list for the Z80 (marked present with `P`, so the Z80 clears the view and draws the dots as usual), with the **occlusion** worked out on the Pi:
+
+- it rasterises the frame in its own memory exactly as `fill_poly` would, only to see which polygon each pixel ends with (nothing is sent);
+- the list then has only the polygons that own a pixel of the frame, and the figure cells whose rectangle (from their records, below) isn't wholly covered by polygons after them; a hidden polygon only ever drew where later ones draw over it, so the Z80's picture is exactly the whole list's.
+
+In the emulator (`test_c_culls`, with `--z80-trig` to compare): every view **pixel for pixel** the whole list's picture; `fill_poly` 273 calls over the ten views instead of 541 (views 6 to 8: under 10 a frame instead of about 60); the Z80's frame time 8.1 M T over the ten views against 10.8 M T with the whole list and 17.7 M T with no Pi (the Pi's time not counted). The link carries about 4K a frame (the map's rows in view, the figures' records, the list).
+
+Options: `--hz` (4 MHz by default), `--no-cull` (the whole list, byte for byte the Python's), `--z80-trig`, and `--fill` for the whole-view mode below (`--grey-roofs` with it), kept for a faster link.
+
+### Drawing the whole view (--fill, from 2026-12-01)
+
+With `--fill` the C program draws the **whole view** itself: rows 0 to `VIEW_H` - 1 of the shadow Layer 2 (the panel below is the Z80's). It marks itself present with `F` (offset 9; the Python, the maths only, with `P`), and then:
+
+1. As soon as FrameSeq changes it works out the frame, then draws, in its own memory: the sky and the ground as `clear_screen` does (from the horizon row, offset 23, or its own from the fractional pitch), the street dots as `draw_dots` does (`dot_r`, offset 29), and the buildings, filled exactly as `fill_poly` fills them (`pi/c/fill.c`: the same edge walk into two tables, the same rows and spans).
+2. It sends the view into the shadow Layer 2 (its first 8K page at offset 24, `$13` x 2, written by `pi_begin`) **in one pass**: 32K in eight 4K transfers, about 9 ms at 28 MHz.
+3. Its list is only what the Z80 must still draw (below), then DoneSeq and status done.
+
+The Z80 (`pi_begin`) sees the `F` and sets `pi_skip`: `pi_clear` and `pi_dots` (in `main_loop`, in place of `clear_screen` and `draw_dots`) then leave the view alone (only setting the DMA up for `fill_poly`'s spans). If the Pi fails or times out, `pi_draw_city` clears the view and draws the dots after all before `draw_city`.
+
+**The figures.** The Z80 still draws the monsters and humans (`zombie_cell`, `human_cell`), and in the painter's order a figure goes between the buildings behind it and those in front. So the list is a subsequence of the whole list, in order:
+
+- **Occlusion:** from its own picture the Pi knows which polygon drew each pixel last. A polygon that owns no pixel (wholly hidden by nearer ones) is left out; so is a figure cell whose rectangle is wholly covered by polygons after it: the Z80 doesn't draw it at all.
+- **Each figure's rectangle:** the Pi reads the monsters' and humans' records (the zombie page, 5: offsets 128 to 136 say where and how big) and bounds each figure by its position, feet, height and width for its type (a zombie 26 high, a ghoul 13, a lich 52, ghosts and banshees 64, the devil 597, humans 32), plus 2 pixels; a cell with no record found gets two cells round it up to 2048 above the camera.
+- **The redraws:** every visible polygon after a figure that touches a "dirty" 8 x 8 tile of the screen (one a figure's rectangle, or a polygon already in the list, covers) goes in the list and makes its own tiles dirty. From the moment a tile turns dirty everything visible after it that touches it is redrawn by the Z80 in order over the Pi's picture, so the tile ends up as the whole list would leave it.
+
+**Options:** `--grey-roofs` (the roofs in the grey at offset 25, `MAP_GHOST_MID`: the proof it's the Pi drawing), `--z80-trig` (the Z80's S7.8 sines and whole world units, so the picture is the Z80's own; by default the Pi's own sines and cosines from the fractional heading and pitch, and the camera's fraction of a world unit), `--no-fill` (the maths only, the whole list for the Z80, as the Python does). Every 50 frames it prints the frame's time, split into the maths and drawing and the sending.
+
+**In the emulator** (`tests/test_piaccel.py`):
+- `test_c_draws_the_view` (`--fill --z80-trig`): each of the ten views is the Z80's own picture (`tests/ref/render.ref`) but for the edges' rounding, as before; `fill_poly` runs 0 to 14 times a frame instead of 35 to 64, and the **Z80's frame time falls from 17.7 M T to 3.0 M T over the ten views (-83%)**, the Pi's time not counted.
+- `test_c_own_trig`: with its own trig each view is within 2.6% of the Z80's (the views are whole angles: only the sines' rounding).
+- `test_c_grey_roofs` (`--fill --grey-roofs`): every pixel that turns from the true roofs is the grey.
+- `test_c_timeout`: a Pi that stops is timed out once; the Z80 then clears the view and draws the dots itself, and the Pi is used again after `PI_RETRY_FRAMES`.
+
 ### The mailbox (8K page 96, physical `0x100000`; in slot 2 while the Z80 uses it)
 
 | Offset | Field | Written by |
@@ -181,14 +220,21 @@ The game logic doesn't run again until the list is drawn, so the map doesn't cha
 | 12 | `city_map` and `city_col`'s 8K page (7) | assembled |
 | 13, 15 | DW their offsets in it (`0x1000`, `0`) | assembled |
 | 17 to 22 | `GRID`, `VIEW_H`, `VIEW_CY`, `NEAR`, `VOID_CODE`, flags (bit 0: `SKY_IS_WALL`) | assembled |
+| 23 | the horizon row (`horizon`) | Z80, each frame |
+| 24 | the shadow Layer 2's first 8K page (`$13` x 2) | Z80, each frame |
+| 25 to 28 | the grey (`MAP_GHOST_MID`), the sky's colour (the wall's with `SKY_IS_WALL`), the ground's, the dots' | assembled |
+| 29 | `dot_r` | Z80, each frame |
 | 32 | the camera: `cam_x` (3), `cam_z` (3), `cam_y` (2), `yaw_frac`, `yaw`, `pitch_frac`, `pitch` | Z80, each frame |
 | 44 | `sin_y`, `cos_y`, `sin_p`, `cos_p` (S7.8, DW each) | Z80, each frame |
 | 52 | DW the list's length | Pi |
 | 54 | stats: DW ms, frames, errors, polygons | Pi |
 | 64 | `htab`: the 32 heights (DW each) | Z80, each frame |
-| 128 | the list, to the end of the page | Pi |
+| 128 | the figures' records' 8K page (`PAGE_ZOMBIE`, 5) | assembled |
+| 129, 131 | DW `zombies`' and `humans`' offsets in it | assembled |
+| 133 to 136 | `NMON`, `ZREC`, `HUMAN_MAX`, `HREC` | assembled |
+| 160 | the list, to the end of the page | Pi |
 
-The list is entries one after another, then 0. `n` (1 to 127) is a polygon: `n`, its colour, then `n` x (x, y), already clipped to the view. `0x80`, DW index is a cell with figures (map index `j * 64 + i`). [pi/piaccel/mailbox.py](../pi/piaccel/mailbox.py) has the same layout; `test_mailbox_layout_matches` checks the two agree.
+Offset 9 is `P` from the Python (the maths only) and `F` from the C (drawing the view). The list is entries one after another, then 0. `n` (1 to 127) is a polygon: `n`, its colour, then `n` x (x, y), already clipped to the view. `0x80`, DW index is a cell with figures (map index `j * 64 + i`). [pi/piaccel/mailbox.py](../pi/piaccel/mailbox.py) has the same layout; `test_mailbox_layout_matches` checks the two agree.
 
 ### The maths (`city.py`)
 

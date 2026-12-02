@@ -1,7 +1,8 @@
 /* The city's maths (city.py, which follows city.asm step by step; see its notes): from the camera and the map's
  * rows in view, every building face that shows, back to front, clipped to the view and projected to the screen,
- * and the street cells with figures, in draw_cells' order.  Double precision, as Python's floats, so the list is
- * byte for byte city.py's. */
+ * and the street cells with figures, in draw_cells' order; and the street dots.  Double precision, as Python's
+ * floats, so with the Z80's trig (--z80-trig) the list is byte for byte city.py's.  With the Pi's own trig (the
+ * default) the heading and pitch keep their fractions and the camera its fraction of a world unit. */
 #include <math.h>
 #include <string.h>
 
@@ -16,7 +17,12 @@
 #define WALK_R 320                       /* WALK_TRY's margin */
 #define BLD_R 256                        /* draw_bld's cull radius */
 #define SCREEN_W 256
-#define MAXV 16                          /* a clipped face's corners: 4 + one a plane at most */
+#define FIG_MARGIN 2                     /* a figure cell with no record found: this many cells round it, */
+#define FIG_TOP 2048                     /*   up to this far above the camera (flying ghosts, the devil) */
+#define FIG_PX 2                         /* a figure's rectangle: this many pixels more each side */
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 /* a face's corners: index = x + 2 z + 4 top; faces -X, +X, -Z, +Z, roof */
 static const int FACES[5][4] = {{0, 2, 6, 4}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 3, 7, 6}, {4, 5, 7, 6}};
@@ -31,7 +37,7 @@ typedef struct {
     int on;                              /* the plane it was clipped onto, or 0 */
 } V;
 
-void view_init(View *v, const Header *h)
+void view_init(View *v, const Header *h, int own_trig)
 {
     v->grid = h->grid;
     v->view_h = h->view_h;
@@ -42,30 +48,49 @@ void view_init(View *v, const Header *h)
     v->r = h->view_r;
     v->cx = (int)(h->cam_x >> 16);
     v->cz = (int)(h->cam_z >> 16);
-    v->ux = (int)(h->cam_x >> 8 & 0xFFFF);
-    v->uz = (int)(h->cam_z >> 8 & 0xFFFF);
     v->uy = h->cam_y;
-    v->pitched = h->pitch != 0;
-    v->sy = h->sin_y / 256.0;
-    v->cyw = h->cos_y / 256.0;
-    v->sp = h->sin_p / 256.0;
-    v->cp = h->cos_p / 256.0;
+    if (own_trig) {
+        v->ux = (h->cam_x & 0xFFFFFF) / 256.0;
+        v->uz = (h->cam_z & 0xFFFFFF) / 256.0;
+        double yaw = (h->yaw + h->yaw_frac / 256.0) * 2 * M_PI / 256;
+        double pitch = (h->pitch + h->pitch_frac / 256.0) * 2 * M_PI / 256;
+        v->sy = sin(yaw);
+        v->cyw = cos(yaw);
+        v->sp = sin(pitch);
+        v->cp = cos(pitch);
+        v->pitched = h->pitch != 0 || h->pitch_frac != 0;
+        double hz = v->cy + 128 * tan(pitch);  /* (as gentables.py's hztab) */
+        v->horizon = hz < 0 ? 0 : hz > v->view_h ? v->view_h : (int)(hz + 0.5);
+    } else {
+        v->ux = (int)(h->cam_x >> 8 & 0xFFFF);
+        v->uz = (int)(h->cam_z >> 8 & 0xFFFF);
+        v->sy = h->sin_y / 256.0;
+        v->cyw = h->cos_y / 256.0;
+        v->sp = h->sin_p / 256.0;
+        v->cp = h->cos_p / 256.0;
+        v->pitched = h->pitch != 0;
+        v->horizon = h->horizon;
+    }
     v->cull_c = v->cp - fabs(v->sp) / 2;
 }
 
-static void yaw_space(const View *v, int dx, int dz, double *X, double *Z1)
+static void yaw_space(const View *v, double dx, double dz, double *X, double *Z1)
 {
-    *X = (double)dx * v->cyw - (double)dz * v->sy;
-    *Z1 = (double)dx * v->sy + (double)dz * v->cyw;
+    *X = dx * v->cyw - dz * v->sy;
+    *Z1 = dx * v->sy + dz * v->cyw;
+}
+
+static P3 camera_space_d(const View *v, double x, double y, double z)
+{
+    double X, Z1, dy = y - v->uy;
+    yaw_space(v, x - v->ux, z - v->uz, &X, &Z1);
+    P3 p = {X, dy * v->cp - Z1 * v->sp, dy * v->sp + Z1 * v->cp};
+    return p;
 }
 
 static P3 camera_space(const View *v, int x, int y, int z)
 {
-    double X, Z1;
-    int dy = y - v->uy;
-    yaw_space(v, x - v->ux, z - v->uz, &X, &Z1);
-    P3 p = {X, (double)dy * v->cp - Z1 * v->sp, (double)dy * v->sp + Z1 * v->cp};
-    return p;
+    return camera_space_d(v, x, y, z);
 }
 
 static int outcode(const View *v, P3 p)
@@ -179,7 +204,7 @@ static int covered(const City *c, int i, int j, int h)
 static int walk_out(const View *v, int i, int j)
 {
     double X, Z1;
-    yaw_space(v, i * CELL + 128 - v->ux, j * CELL + 128 - v->uz, &X, &Z1);
+    yaw_space(v, (i * CELL + 128) - v->ux, (j * CELL + 128) - v->uz, &X, &Z1);
     if (v->pitched)
         return Z1 + WALK_R < 0;
     return fabs(X) - Z1 >= WALK_R;
@@ -188,40 +213,91 @@ static int walk_out(const View *v, int i, int j)
 static int bld_out(const View *v, int i, int j)
 {
     double X, Z1;
-    yaw_space(v, i * CELL + 128 - v->ux, j * CELL + 128 - v->uz, &X, &Z1);
+    yaw_space(v, (i * CELL + 128) - v->ux, (j * CELL + 128) - v->uz, &X, &Z1);
     return fabs(X) * (v->pitched ? v->cull_c : 1) - Z1 - BLD_R >= 0;
 }
 
-/* the list being written: into buf, its length len (past cap: still counted, so a full list is told) */
-typedef struct {
-    uint8_t *buf;
-    size_t cap, len;
-    int polys, bad;
-} Out;
-
-static void put(Out *o, uint8_t b)
+static Entry *add(Frame *f)
 {
-    if (o->len < o->cap)
-        o->buf[o->len] = b;
-    o->len++;
+    if (f->n >= f->cap) {
+        f->full = 1;
+        return NULL;
+    }
+    return &f->e[f->n++];
 }
 
-static void emit(Out *o, int col, const uint8_t (*pts)[2], int n)
+static void emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
 {
-    if (n < 1 || n > 15) {
-        o->bad = 1;
+    Entry *e = add(f);
+    if (!e)
         return;
+    e->kind = E_POLY;
+    e->col = (uint8_t)col;
+    e->roof = (uint8_t)roof;
+    e->n = (uint8_t)(n > MAXV ? MAXV : n);
+    int x0 = 255, x1 = 0, y0 = 255, y1 = 0;
+    for (int k = 0; k < e->n; k++) {
+        e->pts[k][0] = pts[k][0];
+        e->pts[k][1] = pts[k][1];
+        if (pts[k][0] < x0) x0 = pts[k][0];
+        if (pts[k][0] > x1) x1 = pts[k][0];
+        if (pts[k][1] < y0) y0 = pts[k][1];
+        if (pts[k][1] > y1) y1 = pts[k][1];
     }
-    put(o, (uint8_t)n);
-    put(o, (uint8_t)col);
-    for (int k = 0; k < n; k++) {
-        put(o, pts[k][0]);
-        put(o, pts[k][1]);
-    }
-    o->polys++;
+    if (n > MAXV)
+        e->n = (uint8_t)n;               /* (too many: told by encode) */
+    e->x0 = (uint8_t)x0;
+    e->x1 = (uint8_t)x1;
+    e->y0 = (uint8_t)y0;
+    e->y1 = (uint8_t)y1;
+    f->polys++;
 }
 
-static void building(const View *v, const City *c, int i, int j, int byte, Out *o)
+/* The screen rectangle of the box xa..xb, ya..yb, za..zb, into (lo, hi) as (x0, y0, x1, y1), widened; the
+ * whole view if any of it is behind the near plane */
+static void box_rect(const View *v, double xa, double xb, double ya, double yb, double za, double zb, int *r)
+{
+    double xs[2] = {xa, xb}, ys[2] = {ya, yb}, zs[2] = {za, zb};
+    for (int k = 0; k < 8; k++) {
+        P3 p = camera_space_d(v, xs[k & 1], ys[k >> 2], zs[k >> 1 & 1]);
+        if (p.Z < v->nr) {
+            r[0] = 0;
+            r[1] = 0;
+            r[2] = SCREEN_W - 1;
+            r[3] = v->view_h - 1;
+            return;
+        }
+        int x = 128 + scaled(p.X, p.Z), y = v->cy - scaled(p.Y, p.Z);
+        if (x - FIG_PX < r[0]) r[0] = x - FIG_PX;
+        if (y - FIG_PX < r[1]) r[1] = y - FIG_PX;
+        if (x + FIG_PX > r[2]) r[2] = x + FIG_PX;
+        if (y + FIG_PX > r[3]) r[3] = y + FIG_PX;
+    }
+}
+
+/* A figure cell's rectangle on the screen at most: its figures' boxes (where they are, their height and width),
+ * or with none found the box FIG_MARGIN cells round it, from the ground to FIG_TOP above the camera */
+static void fig_rect(const View *v, const City *c, int i, int j, Entry *e)
+{
+    int r[4] = {100000, 100000, -100000, -100000}, found = 0;
+    int cell = j * v->grid + i;
+    for (int k = 0; k < c->nfigs; k++) {
+        const Fig *f = &c->figs[k];
+        if (f->cell != cell)
+            continue;
+        box_rect(v, f->x - f->hw, f->x + f->hw, f->y, f->y + f->h, f->z - f->hw, f->z + f->hw, r);
+        found = 1;
+    }
+    if (!found)
+        box_rect(v, (i - FIG_MARGIN) * CELL, (i + 1 + FIG_MARGIN) * CELL, 0, (v->uy > 0 ? v->uy : 0) + FIG_TOP,
+                 (j - FIG_MARGIN) * CELL, (j + 1 + FIG_MARGIN) * CELL, r);
+    e->x0 = (uint8_t)clampi(r[0], 0, SCREEN_W - 1);
+    e->y0 = (uint8_t)clampi(r[1], 0, v->view_h - 1);
+    e->x1 = (uint8_t)clampi(r[2], 0, SCREEN_W - 1);
+    e->y1 = (uint8_t)clampi(r[3], 0, v->view_h - 1);
+}
+
+static void building(const View *v, const City *c, int i, int j, int byte, Frame *o)
 {
     if (bld_out(v, i, j))
         return;
@@ -230,7 +306,7 @@ static void building(const View *v, const City *c, int i, int j, int byte, Out *
     int wall = v->wall && (i == 0 || i == g - 1 || j == 0 || j == g - 1);
     if (wall)
         h = v->uy;
-    int x0 = i * CELL, x1 = (i + 1) * CELL, z0 = j * CELL, z1 = (j + 1) * CELL;
+    int x0 = i * CELL, x1 = (i + 1) * CELL, z0 = j * CELL, z1 = (j + 1) * CELL;   /* (vs the camera: doubles) */
     int vis = 0;
     if (v->ux < x0) vis |= 1;
     if (x1 < v->ux) vis |= 2;
@@ -246,8 +322,8 @@ static void building(const View *v, const City *c, int i, int j, int byte, Out *
     int base = c->col[(j - c->j0) * g + i] & 0xFC;
     int col_x = base | SHADE_FACE, col_z = base | SHADE_FACE;
     if ((vis & 3) && (vis & 12)) {       /* an X and a Z side: the one seen less squarely darker */
-        int dx = (vis & 1) ? x0 - v->ux : v->ux - x1;
-        int dz = (vis & 4) ? z0 - v->uz : v->uz - z1;
+        double dx = (vis & 1) ? x0 - v->ux : v->ux - x1;
+        double dz = (vis & 4) ? z0 - v->uz : v->uz - z1;
         if (dz < dx)
             col_z = base;
         else
@@ -290,7 +366,7 @@ static void building(const View *v, const City *c, int i, int j, int byte, Out *
             for (int k = 0; k < n; k++)
                 project(v, poly[k].p, poly[k].on, pts[k]);
         }
-        emit(o, cols[f], (const uint8_t (*)[2])pts, n);
+        emit(o, cols[f], f == 4, (const uint8_t (*)[2])pts, n);
     }
 }
 
@@ -300,9 +376,9 @@ static int row_at(int c, int r, int k)
     return k < r ? c - r + k : c + r - (k - r);
 }
 
-int city_frame(const View *v, const City *c, uint8_t *out, size_t cap, int *polys)
+void city_frame(const View *v, const City *c, Frame *o)
 {
-    Out o = {out, cap, 0, 0, 0};
+    o->n = o->full = o->polys = 0;
     int r = v->r, n = 2 * r + 1;
     for (int kj = 0; kj < n; kj++) {
         int j = row_at(v->cz, r, kj);
@@ -317,20 +393,53 @@ int city_frame(const View *v, const City *c, uint8_t *out, size_t cap, int *poly
             if (code == v->vd)
                 continue;                /* out of bounds: never drawn, nor its figures */
             if (code)
-                building(v, c, i, j, byte, &o);
+                building(v, c, i, j, byte, o);
             if (byte & (CELL_ZOMBIE | CELL_HUMAN)) {
-                int idx = j * v->grid + i;
-                put(&o, LIST_FIG);
-                put(&o, idx & 255);
-                put(&o, idx >> 8 & 255);
+                Entry *e = add(o);
+                if (e) {
+                    e->kind = E_FIG;
+                    e->idx = (uint16_t)(j * v->grid + i);
+                    fig_rect(v, c, i, j, e);
+                }
             }
         }
     }
-    put(&o, LIST_END);
-    *polys = o.polys;
-    if (o.bad)
-        return -2;
-    if (o.len > cap)
-        return -1;
-    return (int)o.len;
+}
+
+/* draw_dots: a corner (i, j) has cells (i-1, j-1), (i, j-1) above and (i-1, j), (i, j) below; it's drawn if all
+ * four are open (a road, out of bounds or off the map; a building or the base cell touching it always covers it)
+ * and the ground point is in view: |X| c < Z1 (c = cull_c pitched, 1 level), then no outcode */
+static int open_cell(const City *c, int i, int j)
+{
+    int b = code_at(c, i, j);
+    if (b < 0)
+        return 1;
+    int code = b & CELL_CODE;
+    return code == 0 || code == c->v->vd;
+}
+
+void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf)
+{
+    int g = v->grid;
+    for (int j = v->cz - dot_r; j <= v->cz + dot_r + 1; j++) {
+        if (j < 0 || j > g)
+            continue;
+        for (int i = v->cx - dot_r; i <= v->cx + dot_r + 1; i++) {
+            if (i < 0 || i > g)
+                continue;
+            if (!open_cell(c, i - 1, j - 1) || !open_cell(c, i, j - 1) || !open_cell(c, i - 1, j) ||
+                !open_cell(c, i, j))
+                continue;
+            double X, Z1;
+            yaw_space(v, i * CELL - v->ux, j * CELL - v->uz, &X, &Z1);
+            if (fabs(X) * (v->pitched ? v->cull_c : 1) - Z1 >= 0)
+                continue;
+            P3 p = camera_space(v, i * CELL, 0, j * CELL);
+            if (outcode(v, p))
+                continue;
+            uint8_t xy[2];
+            project(v, p, 0, xy);
+            buf[xy[1] * 256 + xy[0]] = (uint8_t)col;
+        }
+    }
 }

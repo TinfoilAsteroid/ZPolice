@@ -34,6 +34,15 @@
 ;                 a time out the Z80 draws for PI_RETRY_FRAMES frames, or
 ;                 until a late answer comes in.
 ;
+; A Pi that fills (pi/c, marked present with PI_FILL_MARK) draws the whole
+; view itself (rows 0 to VIEW_H - 1: the panel below is the Z80's): the sky
+; and the ground, the street dots and the buildings, into its own memory,
+; then the view in one pass into the shadow Layer 2.  The Z80 then neither
+; clears the view nor draws the dots (pi_skip), and the list is only the
+; figure cells it must draw and the nearer polygons over them, which it
+; fills again after the figure (hidden ones left out by the Pi), so the
+; painter's order holds.  Drawing the list is the same either way.
+;
 ; The list, from PIMB_LIST: entries one after another, then PI_LIST_END (0)
 ;   n (1..PI_LIST_FIG-1)   a polygon: n, its colour, then n x (x, y), the
 ;                          corners in order, already clipped to the view
@@ -63,13 +72,29 @@ PIMB_VIEW_CY    equ 19          ; VIEW_CY
 PIMB_NEAR       equ 20          ; NEAR
 PIMB_VOID       equ 21          ; VOID_CODE
 PIMB_FLAGS      equ 22          ; PI_FLAG_*
+PIMB_HORIZON    equ 23          ; the horizon row (setup_frame)  Z80, each frame
+PIMB_CANVAS_PAGE equ 24         ; the 8K page of the shadow   Z80, each frame
+                                ; Layer 2's first row (NextReg $13 * 2)
+PIMB_GREY       equ 25          ; a grey (MAP_GHOST_MID): the assembled
+                                ; roofs of a Pi showing it draws (--grey-roofs)
+PIMB_SKY        equ 26          ; the view's colours: sky     assembled
+PIMB_GROUND     equ 27          ;   (the wall's, SKY_IS_WALL), ground,
+PIMB_DOT        equ 28          ;   the street dots
+PIMB_DOT_R      equ 29          ; dot_r                       Z80, each frame
 PIMB_CAMERA     equ 32          ; cam_x .. pitch, 12 bytes  Z80, each frame
 PIMB_TRIG       equ 44          ; sin_y, cos_y, sin_p, cos_p (S7.8)  Z80
 PIMB_LIST_LEN   equ 52          ; DW the list's bytes       Pi
 PIMB_STATS      equ 54          ; DW ms, frames, errors, polygons   Pi
 PIMB_HTAB       equ 64          ; htab, the 32 heights      Z80, each frame
                                 ; (in bank 5, which the Pi can't read)
-PIMB_LIST       equ 128         ; the list, to the end of the page   Pi
+PIMB_FIG_PAGE   equ 128         ; the figures' records' 8K page (PAGE_ZOMBIE)
+PIMB_ZOMBIES_AT equ 129         ; DW zombies' offset in it, assembled
+PIMB_HUMANS_AT  equ 131         ; DW humans'
+PIMB_NMON       equ 133         ; NMON, ZREC, HUMAN_MAX, HREC
+PIMB_ZREC       equ 134
+PIMB_HUMAN_MAX  equ 135
+PIMB_HREC       equ 136
+PIMB_LIST       equ 160         ; the list, to the end of the page   Pi
 PIMB_SIZE       equ MEMBANK_SIZE
 
 PI_CMD_DRAW     equ 0           ; the camera block is this frame's: go
@@ -78,7 +103,8 @@ PI_ST_READY     equ 0           ; ready for a frame
 PI_ST_BUSY      equ 1           ; working on one
 PI_ST_DONE      equ 2           ; the list is there
 PI_ST_ERROR     equ 3           ; no list (PIMB_ERROR says why)
-PI_PRESENT_MARK equ 'P'
+PI_PRESENT_MARK equ 'P'         ; present, the maths only (the Python)
+PI_FILL_MARK    equ 'F'         ; present, and it fills: the whole view (the C)
 PI_FLAG_WALL    equ 1           ; SKY_IS_WALL: the perimeter drawn to camera
                                 ; height, every side in the base shade
 PI_LIST_END     equ 0
@@ -92,6 +118,7 @@ HTAB_SIZE       equ 64
         ASSERT PIMB_HTAB + HTAB_SIZE <= PIMB_LIST
 
 pi_pending:     db 0            ; this frame went to the Pi: wait for it
+pi_skip:        db 0            ; and it draws the view: no clear, no dots
 pi_seq:         db 0            ; the last FrameSeq sent
 pi_offline:     db 0            ; frames left drawing on the Z80
 pi_timeouts:    dw 0            ; frames the Pi missed
@@ -127,10 +154,14 @@ pi_init:
 pi_begin:
         xor a
         ld (pi_pending),a
+        ld (pi_skip),a
         nextreg OCC_MMU,PAGE_PIACCEL
         ld a,(PI_MB+PIMB_PRESENT)
         cp PI_PRESENT_MARK
+        jr z,.on
+        cp PI_FILL_MARK
         jr nz,.off                      ; no Pi: the Z80 draws
+.on:
         ld a,(PI_MB+PIMB_STATUS)
         cp PI_ST_DONE
         jr z,.late
@@ -146,6 +177,14 @@ pi_begin:
         jr .off
 .use:   ld a,PI_CMD_WAIT                ; (the block changes under it)
         ld (PI_MB+PIMB_COMMAND),a
+        ld a,(horizon)
+        ld (PI_MB+PIMB_HORIZON),a
+        ld a,(dot_r)
+        ld (PI_MB+PIMB_DOT_R),a
+        ld a,$13                        ; the shadow Layer 2: where it draws
+        call read_nextreg
+        add a,a
+        ld (PI_MB+PIMB_CANVAS_PAGE),a
         ld hl,cam_x
         ld de,PI_MB+PIMB_CAMERA
         ld bc,12
@@ -168,12 +207,40 @@ pi_begin:
         ld (PI_MB+PIMB_COMMAND),a
         ld a,1
         ld (pi_pending),a
+        ld a,(PI_MB+PIMB_PRESENT)       ; a Pi that fills: the view is its
+        cp PI_FILL_MARK
+        jr nz,.off
+        ld (pi_skip),a
 .off:   nextreg OCC_MMU,PAGE_OCC0
         ret
 .late:  xor a                           ; PI_ST_READY
         ld (PI_MB+PIMB_STATUS),a
         ld (pi_offline),a
         jr .off
+
+; main_loop, in place of clear_screen: the view cleared unless the Pi draws
+; it (pi_skip); then only the DMA set up for the spans, as clear_screen
+; leaves it (fill_poly's, for the list's polygons)
+pi_clear:
+        ld a,(pi_skip)
+        or a
+        jp z,clear_screen
+    IFDEF REAL_HARDWARE
+        jp span_arm
+    ELSE
+        ld a,DMA_WR0_LEN_HI
+        out (IO_DATAGEAR_DMA_PORT),a
+        xor a
+        out (IO_DATAGEAR_DMA_PORT),a
+        ret
+    ENDIF
+
+; main_loop, in place of draw_dots: the street dots unless the Pi draws them
+pi_dots:
+        ld a,(pi_skip)
+        or a
+        jp z,draw_dots
+        ret
 
 ; In place of draw_city (the city pages in slots 4 and 7): the Pi's list, or
 ; draw_city if the Pi isn't doing this frame, failed or doesn't answer
@@ -209,10 +276,21 @@ pi_draw_city:
         inc hl
         ld (pi_timeouts),hl
         nextreg OCC_MMU,PAGE_OCC0
-        jp draw_city
+        jr .z80
 .err:   xor a                           ; PI_ST_READY: its turn is over
         ld (PI_MB+PIMB_STATUS),a
         nextreg OCC_MMU,PAGE_OCC0
+        ; fall through
+; The Z80 draws the city after all: the view first, if the Pi was to draw it
+; (pi_skip: not cleared, no dots)
+.z80:
+        ld a,(pi_skip)
+        or a
+        jp z,draw_city
+        xor a
+        ld (pi_skip),a
+        call clear_screen
+        call draw_dots
         jp draw_city
 .done:  xor a
         ld (PI_MB+PIMB_STATUS),a

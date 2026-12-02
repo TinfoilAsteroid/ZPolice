@@ -4,7 +4,9 @@
  *   protocol.c   the Pi debug interface's commands, over a transport (exchange: n bytes out, n back)
  *   spi.c        the transport on the Pi: /dev/spidev0.0 (Linux only)
  *   pipe.c       a transport over stdin / stdout, for the tests on a PC (tests/test_piaccel.py)
- *   city.c       the maths (city.py): which faces show, clipped and projected, back to front; the list
+ *   city.c       the maths (city.py): which faces show, clipped and projected, back to front (entries)
+ *   fill.c       the polygons filled as the Z80's fill_poly fills them, into the shadow Layer 2, and the
+ *                figures' list (each figure cell with the nearer polygons over it); or the whole list (--no-fill)
  *   accel.c      the handshake (accel.py): the mailbox, one poll at a time
  *   main.c       the program
  *
@@ -65,21 +67,36 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define MB_NEAR 20
 #define MB_VOID 21
 #define MB_FLAGS 22
+#define MB_HORIZON 23
+#define MB_CANVAS_PAGE 24
+#define MB_GREY 25
+#define MB_SKY 26
+#define MB_GROUND 27
+#define MB_DOT 28
+#define MB_DOT_R 29
 #define MB_CAMERA 32
 #define MB_TRIG 44
 #define MB_LIST_LEN 52
 #define MB_STATS 54
 #define MB_HTAB 64
-#define MB_LIST 128
+#define MB_FIG_PAGE 128
+#define MB_ZOMBIES_AT 129
+#define MB_HUMANS_AT 131
+#define MB_NMON 133
+#define MB_ZREC 134
+#define MB_HUMAN_MAX 135
+#define MB_HREC 136
+#define MB_LIST 160
 #define MB_SIZE 0x2000
-#define MB_HEADER 128
+#define MB_HEADER 160
 
 #define CMD_DRAW 0
 #define ST_READY 0
 #define ST_BUSY 1
 #define ST_DONE 2
 #define ST_ERROR 3
-#define PRESENT_MARK 'P'
+#define PRESENT_MARK 'P'                 /* present, the maths only (the Z80 fills: --no-fill) */
+#define FILL_MARK 'F'                    /* present, and drawing the whole view */
 #define FLAG_WALL 1
 #define LIST_END 0
 #define LIST_FIG 0x80
@@ -89,9 +106,11 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 
 typedef struct {
     int grid, view_h, view_cy, nr, vd, flags, view_r;
+    int horizon, canvas_page, grey, sky, ground, dot, dot_r;
+    int fig_page, zombies_at, humans_at, nmon, zrec, human_max, hrec;
     int map_page, map_at, col_at;
     uint32_t cam_x, cam_z;               /* world units * 256 (24 bits) */
-    int cam_y, yaw, pitch;
+    int cam_y, yaw, pitch, yaw_frac, pitch_frac;
     int sin_y, cos_y, sin_p, cos_p;      /* S7.8 */
     int htab[32];
 } Header;
@@ -103,9 +122,17 @@ void header_read(Header *h, const uint8_t *raw);
 
 typedef struct {
     int grid, view_h, cy, nr, vd, wall, r;
-    int cx, cz, ux, uz, uy, pitched;
+    int cx, cz, uy, pitched, horizon;
+    double ux, uz;                       /* the camera in world units (its fraction too, with the Pi's own trig) */
     double sy, cyw, sp, cp, cull_c;
 } View;
+
+/* a figure the Z80 draws (a monster, a human): where, how big, its cell (map index) */
+typedef struct {
+    double x, y, z;
+    int h, hw;                           /* its height, half its width (world units) */
+    int cell;
+} Fig;
 
 typedef struct {
     const View *v;
@@ -113,21 +140,70 @@ typedef struct {
     const uint8_t *col;
     int j0, j1;
     const int *htab;
+    const Fig *figs;                     /* (figs: may be none, then each cell's bounds are generous) */
+    int nfigs;
 } City;
 
-void view_init(View *v, const Header *h);
-/* The frame's list, encoded as the Z80 reads it (its end mark included), into out (cap bytes).  Returns its
- * length, -1 if it doesn't fit (list full), -2 if a polygon has more than 15 corners (internal).  *polys: the
- * polygons in it. */
-int city_frame(const View *v, const City *c, uint8_t *out, size_t cap, int *polys);
+#define MAXV 16                          /* a clipped face's corners: 4 + one a plane at most */
+#define MAX_ENTRIES 4096
+#define E_POLY 0
+#define E_FIG 1
+
+typedef struct {
+    uint8_t kind;                        /* E_POLY or E_FIG */
+    uint8_t col, n, roof;                /* a polygon: its colour, corners, 1 if a roof */
+    uint8_t pts[MAXV][2];
+    uint8_t x0, x1, y0, y1;              /* the screen rectangle it covers (a figure cell: at most) */
+    uint16_t idx;                        /* a figure cell: its map index */
+} Entry;
+
+typedef struct {
+    Entry *e;
+    int n, cap;
+    int full;                            /* more entries than cap */
+    int polys;
+} Frame;
+
+/* own_trig: the Pi's own sines and cosines from the fractional heading and pitch, and the camera's fraction;
+ * else the Z80's (its S7.8 trig, whole world units: the picture exactly the Z80's) */
+void view_init(View *v, const Header *h, int own_trig);
+/* The frame's entries, back to front, into f (f->e, f->cap set). */
+void city_frame(const View *v, const City *c, Frame *f);
+/* The street dots (draw_dots: each grid corner whose four cells are open, in view) into buf, colour col */
+void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf);
+
+/* ---- fill.c ---- */
+/* The whole list, as the Z80 reads it (city.py's encode): length, or -1 too long, -2 a polygon of more than
+ * 15 corners */
+int encode_list(const Frame *f, uint8_t *out, size_t cap);
+/* The polygons filled into buf (256 x view_h colours, the background already there), owner[] the entry that
+ * drew each pixel last (+1; 0 the background); roofs in grey if grey >= 0 */
+void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *owner);
+/* The figures' list, with occlusion: the figure cells not wholly hidden, and the visible polygons after them
+ * over them (the Z80 fills those again after the figure); length, or -1 / -2 as encode_list.  *figs, *polys:
+ * how many of each went in */
+int encode_figs(const Frame *f, int view_h, int grey, const uint16_t *owner, uint8_t *out, size_t cap,
+                int *figs, int *polys);
+/* The list without what's hidden, for the Z80 to draw it all: the polygons that own a pixel of the frame and the
+ * figure cells not wholly covered by polygons after them, in order; length, or -1 / -2 as encode_list */
+int encode_visible(const Frame *f, int view_h, const uint16_t *owner, uint8_t *out, size_t cap, int *figs,
+                   int *polys);
 
 /* ---- accel.c ---- */
-typedef enum { P_NO_GAME, P_ATTACHED, P_IDLE, P_DONE, P_ERROR, P_LINK } PollResult;   /* P_LINK: the transport failed */
+/* P_WAITING: a frame worked out, waiting for the view to be ready to draw into; P_LINK: the transport failed */
+typedef enum { P_NO_GAME, P_ATTACHED, P_IDLE, P_DONE, P_ERROR, P_LINK, P_WAITING } PollResult;
 
 typedef struct {
     PiDebug *d;
+    int fill;                            /* 1: draw the whole view into Layer 2 (--fill); 0: the list */
+    int cull;                            /* 1: the list without what's hidden (the default; --no-cull: all) */
+    int grey_roofs;                      /* 1: the roofs grey (proof the Pi draws them) */
+    int own_trig;                        /* 1: the Pi's own sines, cosines and the camera's fraction */
     int have_seq, last_seq;
-    unsigned long frames, errors;
+    double t0;
+    unsigned long frames, errors, pixels_bytes;
+    int last_figs, last_redo;            /* the last frame's figure cells and polygons in the list */
+    double t_maths, t_send;              /* the last frame's maths and sending times, ms */
     double last_ms;
     int last_polys;
     void (*log)(const char *text);

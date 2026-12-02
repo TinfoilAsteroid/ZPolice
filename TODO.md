@@ -127,57 +127,48 @@ edges a pixel out).
   `python3 -m piaccel`. Check the handshake, then measure: the SPI clock
   that works, the Pi's time a frame in Python, and what its reads and
   writes cost the Z80 (SRAM contention).
-- [ ] **Deploy and start the Pi's code from the Next** (2026-11-25), so
-  there's no setting up by hand (now: copy `pi/` over, run
-  `python3 -m piaccel`). The Pi debug link can't do it: the Pi is its
-  master, and nothing runs on the Pi until its program does. So use the
-  Pi's UART (separate from the SPI pins, it stays usable) and AlpineNext's
-  shell on it (AlpineNext replaced NextPi; by hand it's docs/PI_HOWTO.md):
-  - build the Pi's code into one file in ZPDATA (`build.bat`: `pi/c`'s
-    source, or the program built for the Pi, with a version stamp);
-  - at start-up: look for the Pi on the UART (a short time out: no Pi, carry
-    on as now, the Z80 draws), check the version already on it, and if it
-    differs stream the file across (as `.p3` does: base64 to `/ram`, or
-    XMODEM as `.xsend`, with a checksum), unpack it (and `make` it, if it's
-    the source), and start `piaccel` in the background (as `.p3 -c`); then
-    wait for it to mark itself present in the mailbox;
-  - where: either a **preload program** (a small .nex or dot command run
-    first, which then chains the game; nothing of it stays in memory), or
-    **in the game**, the loader and the file's buffer in a page of their
-    own, now that 2MB is assumed (the file streamed from SD in pieces, or
-    held whole in a page or two);
-  - the Pi's own set-up the Next can't do for it over a console, or only
-    with a reboot (20-30 s) and a network: the compiler (`apk add
-    build-base linux-headers`, the card made writable first), SPI on.
-    Decide: once by hand (docs/PI_HOWTO.md), or ship the program already
-    built for the Pi so no compiler is needed there;
-  - first check on hardware: AlpineNext's shell over the UART (`.p3`'s
-    handshake, login, prompt, echo), its UART speed, and how long a Pi
-    Zero takes to boot and answer;
-  - a model of the Pi's UART console in tools/nexsim.py, for the tests (the
-    handshake, the time out with no Pi, the transfer, a version already
-    there).
-- [ ] The Pi draws the fills: the next step once the maths is proven on
-  hardware. The Pi writes each polygon's spans straight into the Layer 2
-  buffer being drawn (NextReg $13), as EliteNext's Pi renderer writes its
-  runs of pixels, and the Z80 only waits. The figures are drawn in the
-  painter's order between the buildings, so either the Pi draws them too
-  (it would need their graphics and their projection), or it hands back
-  the list split at each figure cell, or it keeps a depth per pixel the
-  Z80's figures are tested against.
-- [ ] Occlusion on the Pi: drop the faces hidden behind nearer buildings
-  before sending them. The Z80 fills every face it's sent, the painter's
-  way, where its own path culls hidden buildings (`OCCLUSION_CULL`):
-  views 6 and 7 are 3% and 17% slower on the Z80 with the Pi than without.
+- [x] (2026-12-02) **Deploy and start the Pi's code from the Next**: the
+  program cross-compiled here with Zig (tools/pi_build.py: pi/bin/piaccel,
+  static, ARMv6 musl) and sent at start-up over the Pi's UART to
+  AlpineNext's shell (pi_deploy.asm, page 97): the speed found, a version
+  check, the upload in acknowledged chunks with an md5 check, started, and
+  the mailbox handshake. Tested in the emulator against a fake AlpineNext
+  shell (tests/test_piaccel.py: test_deploy, test_deploy_no_pi).
+- [ ] On hardware: the deploy against the real AlpineNext (its shell on the
+  UART at start-up, the prompt, stty, busybox's base64 / md5sum / pgrep;
+  how long it takes the Pi to boot, so the Pi is up before the game).
+- [x] (2026-12-01) The Pi draws the fills (pi/c): the polygons into the
+  shadow Layer 2 (rows 0-127), the Z80 only the figures and the polygons
+  over them (docs/PIACCEL.md, "The Pi filling the polygons"); pixel for
+  pixel the Z80's picture in the emulator, its frame time -67%. Roofs grey
+  for now (`--true-roofs` to turn it off).
+- [x] (2026-12-01) The Pi draws the whole view (pi/c): the sky and ground
+  and the street dots too, into its own memory, sent in one pass (32K, ~9 ms
+  at 28 MHz); the Z80 neither clears nor dots the view. SPI 28 MHz by
+  default.
+- [x] (2026-12-01) Fewer figure redraws: each figure's rectangle from its
+  record (position, feet, height and width by type), an 8 x 8 tile mask.
+- [x] (2026-12-01) Occlusion on the Pi: hidden polygons and wholly hidden
+  figure cells left out of the Z80's list (from the Pi's own picture: which
+  polygon drew each pixel). The Z80's frame time -83% in the emulator.
+- [x] (2026-12-01) The Pi's own sines and cosines and the camera's fraction
+  (the default; `--z80-trig` for the Z80's).
+- [x] (2026-12-02) On hardware: the link reliable only up to about 4 MHz;
+  --fill then ~115 ms a frame (~8 fps, the 32K view). So the default is the
+  maths and the occlusion again (the Z80 draws only what shows: in the
+  emulator the same picture, half the fills, its frame time -54% against no
+  Pi); --fill kept. SPI 4 MHz by default.
+- [ ] On hardware: the default's frame time (the log's maths and the frame's
+  ms) against the Z80 alone.
+- [ ] Faster at 4 MHz: read only the map cells in view (not whole rows),
+  the colours only when they change; with --fill, send only what changed.
 - [x] (2026-11-26) The C version, `pi/c` (`make`, `./piaccel`): its lists
-  byte for byte the Python's (tests/test_piaccel.py). Measure it on the Pi
-  Zero against the Python.
+  byte for byte the Python's (tests/test_piaccel.py, `--no-fill
+  --z80-trig`).
 - [ ] Speed on the Pi: read `city_col` only when it changes (a level's start, a
   building brought down); read only the cells in view, not whole rows.
-- [ ] The Pi's own sines and cosines and the camera's fraction, for a more
-  exact picture than the Z80's (now it takes the Z80's, to match it).
-- [ ] A 1MB Next: the mailbox is page 96, past 1MB, as pages 0-95 are all
-  used. One of the figures' pages could be given up for it.
+- 2MB Next only for the Pi accelerator (the mailbox is page 96): no 1MB
+  version planned (2026-12-01).
 - [ ] CSpect: try the PI_ACCEL build there (no Pi: the Z80 draws), with
   2MB.
 
