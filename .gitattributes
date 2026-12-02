@@ -1,5 +1,10 @@
 # the Pi's files keep LF line endings on any checkout (a shell script or Makefile with CRLF breaks on the Pi)
 *.sh text eol=lf
 Makefile text eol=lf
-pi/c/*.c text eol=lf
-pi/c/*.h text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+# the shell lines the game sends to the Pi, and the program itself: byte for byte as built
+*.ZPD binary
+pi/bin/** binary
+debug/pi/piaccel binary
+release/pi/piaccel binary
