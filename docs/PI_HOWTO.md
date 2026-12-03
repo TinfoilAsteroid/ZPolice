@@ -25,7 +25,9 @@ The PI_ACCEL build sends the program and starts it itself, at start-up, over the
    about 7 seconds at 115200 baud, under a second at 2M), starts it, checks it runs, and waits for it to mark the
    mailbox. With no Pi answering it carries on after about 0.8 s, and the Z80 draws as usual.
 
-It runs as `/ram/piaccel --quiet`, its log in `/ram/piaccel.log`. `/ram` is lost when the Pi is switched off, so
+It runs as `/ram/piaccel --quiet`, its log in `/ram/piaccel.log`. Its settings come from the game at each level's start: `pi_cfg_up` and
+`pi_cfg_down` (the SPI clocks, MHz as 8.8: 4.0 and 11.0), `pi_cfg_quiet` (1) and `pi_cfg_fill` (0: the Next draws;
+1: the Pi draws the view), in `piaccel.asm` (docs/PIACCEL.md, "The Next's settings for the Pi"). `/ram` is lost when the Pi is switched off, so
 it's sent again after that (and whenever the game's version of it changes). SPI must be on, as AlpineNext's own
 SPI tools need (`/dev/spidev0.0`; step 5 below if not), and nothing else should be using the SPI or the UART
 (AlpineNext's dashboard's Debug and Monitor tabs, `.fileserv`).
@@ -151,7 +153,7 @@ From NextBASIC (`.p3 -c` runs a command in the Pi's login shell):
 ```
 
 By default it does the maths and works out what's hidden, and the Z80 draws only what shows. The SPI reads at
-3 MHz and writes at 6 MHz by default, what a real Next managed (`--read-hz`, `--write-hz`; `--hz` sets both). `--fill` has it draw the whole view itself and
+4 MHz and writes at 11 MHz by default, what a real Next managed (`--read-hz`, `--write-hz`; `--hz` sets both). `--fill` has it draw the whole view itself and
 send it over (32K a frame: too slow at 4 MHz, about 8 fps; `--grey-roofs` with it shows its roofs grey);
 `--no-cull` sends the whole list; `--z80-trig` uses the Z80's sines and cosines instead of its own.
 

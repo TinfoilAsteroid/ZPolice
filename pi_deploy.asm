@@ -101,6 +101,8 @@ pi_deploy:
         jr z,.run
         cp PI_FILL_MARK
         jr z,.run
+        cp PI_DOTS_MARK
+        jr z,.run
         push de
         ld hl,0
         ld de,1

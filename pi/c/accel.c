@@ -33,6 +33,7 @@ void accel_init(PiAccel *a, PiDebug *d, void (*log)(const char *))
     a->log = log;
     a->fill = 0;
     a->cull = 1;
+    a->strips = 1;
     a->grey_roofs = 0;
     a->own_trig = 1;
 }
@@ -290,10 +291,33 @@ static PollResult stage_b(PiAccel *a, const Header *h)
     merge_figs(&bframe, &fframe, &frame);
     if (frame.full)
         return finish_frame(a, seq, -1, 0);
-    int len = a->fill ? encode_figs(&frame, &bframe, h->view_h, a->grey_roofs ? h->grey : -1, owner, list,
-                                    sizeof list, &a->last_figs, &a->last_redo)
-                      : encode_visible(&frame, &bframe, h->view_h, owner, list, sizeof list, &a->last_figs,
-                                       &a->last_redo);
+    int len;
+    if (a->fill) {
+        len = encode_figs(&frame, &bframe, h->view_h, a->grey_roofs ? h->grey : -1, owner, list, sizeof list,
+                          &a->last_figs, &a->last_redo);
+    } else {                             /* the dots first (behind everything), then what shows */
+        static uint8_t pts[1024][2];
+        int nd = city_dots_list(&view, &city, h->dot_r, pts, 1024);
+        size_t d = 0;
+        for (int k = 0; k < nd; k += 255) {
+            int m = nd - k < 255 ? nd - k : 255;
+            list[d++] = LIST_DOTS;
+            list[d++] = (uint8_t)m;
+            for (int q = 0; q < m; q++) {
+                list[d++] = pts[k + q][0];
+                list[d++] = pts[k + q][1];
+            }
+        }
+        len = -1;
+        if (a->strips)
+            len = encode_strips(&frame, &bframe, h->view_h, owner, list + d, sizeof list - d, &a->last_figs,
+                                &a->last_redo);
+        if (len == -1)                   /* (too many strips for the mailbox: the polygons) */
+            len = encode_visible(&frame, &bframe, h->view_h, owner, list + d, sizeof list - d, &a->last_figs,
+                                 &a->last_redo);
+        if (len >= 0)
+            len += (int)d;
+    }
     if (len >= 0 && put_list(a, list, len))
         return P_LINK;
     a->t_figs = now_ms() - t1;
@@ -324,16 +348,38 @@ PollResult accel_poll(PiAccel *a)
     uint8_t raw[MB_HEADER];
     if (dbg_read_sram(a->d, MAILBOX, raw, MB_HEADER))
         return P_LINK;
+    int seq = raw[MB_FRAME_SEQ];
     if (memcmp(raw + MB_MAGIC_AT, "ZPPI", 4) != 0 || raw[MB_VERSION_AT] != MB_VERSION) {
-        a->have_seq = a->pending = a->have_map = 0;
+        a->have_seq = a->pending = a->have_map = a->have_cfg = 0;
         return P_NO_GAME;
     }
-    uint8_t mark = a->fill ? FILL_MARK : PRESENT_MARK;
+    if (!a->pending && (!a->have_cfg || raw[MB_CFG_SEQ] != a->cfg_seq)) {
+        /* the Next's settings (a new level): the SPI clocks, quiet, filling */
+        a->have_cfg = 1;
+        a->cfg_seq = raw[MB_CFG_SEQ];
+        unsigned up = raw[MB_CFG_UP] | raw[MB_CFG_UP + 1] << 8, down = raw[MB_CFG_DOWN] | raw[MB_CFG_DOWN + 1] << 8;
+        if (up >= 0x0020 && up <= 0x3200)                /* (0.125 to 50 MHz) */
+            a->d->read_hz = (uint32_t)(up * 1000000.0 / 256);
+        if (down >= 0x0020 && down <= 0x3200)
+            a->d->write_hz = (uint32_t)(down * 1000000.0 / 256);
+        a->quiet = raw[MB_CFG_QUIET] != 0;
+        a->grey_roofs = raw[MB_CFG_FILL] != 0 && !a->true_roofs;  /* (the Pi drawing: its roofs mid grey, to see
+                                                                   * it is; --true-roofs: not) */
+        int fill = raw[MB_CFG_FILL] != 0;
+        char msg[120];
+        snprintf(msg, sizeof msg, "settings: reading at %.2f MHz, writing at %.2f MHz, %s, %s",
+                 a->d->read_hz / 1e6, a->d->write_hz / 1e6, a->quiet ? "quiet" : "logging",
+                 fill ? "the Pi drawing the view" : "the Next drawing");
+        if (!a->quiet)
+            say(a, msg);
+        if (a->cull)                     /* (drawing changes hands: the mark below, frames by the old one let go) */
+            a->fill = fill;
+    }
+    uint8_t mark = a->fill ? FILL_MARK : a->cull ? DOTS_MARK : PRESENT_MARK;
     if (raw[MB_PRESENT] != mark) {       /* a new game (pi_init clears it at start-up) */
         a->have_seq = a->pending = a->have_map = 0;
         return put1(a, MB_PRESENT, mark) ? P_LINK : P_ATTACHED;
     }
-    int seq = raw[MB_FRAME_SEQ];
     if (a->pending) {
         if (raw[MB_COMMAND] != CMD_DRAW || seq != a->pend_seq)
             return finish_frame(a, a->pend_seq, -5, 0);  /* the game gave it up (GAME OVER, a time out) */
@@ -345,6 +391,8 @@ PollResult accel_poll(PiAccel *a)
     }
     if (raw[MB_STATUS] != ST_READY || raw[MB_COMMAND] != CMD_DRAW || (a->have_seq && seq == a->last_seq))
         return P_IDLE;
+    if (raw[MB_MODE] != mark)            /* posted under another mark (it changed since): the Next draws it, as */
+        return finish_frame(a, seq, -5, 0);  /* it chose by that mark */
     Header h;
     header_read(&h, raw);
     if (!a->cull && !a->fill) {

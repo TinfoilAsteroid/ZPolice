@@ -59,12 +59,17 @@ def test_key_0():
 def shown(cpu):
     """The level the selector shows (dls_level), and its box's text"""
     a = sym["txt_dls"]
-    return cpu.rd(sym["dls_level"]), bytes(cpu.rd(a + i) for i in range(17)).split(bytes(1))[0].decode()
+    return cpu.rd(sym["dls_level"]), bytes(cpu.rd(a + i) for i in range(19)).split(bytes(1))[0].decode()
+
+
+CURSOR = {"RIGHT": 1, "LEFT": 2, "DOWN": 4, "UP": 8}     # NextReg $B0 (the extended keys): 1 = pressed
 
 
 def scans(cpu, keys, n):
-    """Hold keys for n of the selector's key scans"""
-    cpu.keys = set(keys)
+    """Hold keys for n of the selector's key scans: characters, or cursor keys by name (RIGHT, LEFT, UP, DOWN)"""
+    keys = [keys] if keys in CURSOR else list(keys)
+    cpu.nextreg[0xB0] = sum(CURSOR[k] for k in keys if k in CURSOR)
+    cpu.keys = {k for k in keys if k not in CURSOR}
     k = [0]
 
     def count():
@@ -72,6 +77,9 @@ def scans(cpu, keys, n):
             k[0] += 1
         return k[0] > n
     zp.run_until(cpu, count, f"{n} key scans", limit=(n + 2) * 2_000_000)
+    if not cpu.keys and not cpu.nextreg.get(0xB0):
+        return
+    cpu.nextreg[0xB0] = 0
 
 
 def tap(cpu, key):
@@ -114,8 +122,8 @@ def test_key_0_leaves_the_humans():
 
 
 def test_key_9():
-    """9: LEVEL SELECT from the next level; Q, Q, A: two on, one back; SPACE:
-    that level, from wave 1"""
+    """9: LEVEL SELECT from the next level; cursor right, right, left: two on, one back; SPACE: that level, from
+    wave 1"""
     sd, cpu = game()
     try:
         press(cpu, "0")                 # (on wave 2: the new level starts at 1)
@@ -124,10 +132,10 @@ def test_key_9():
         zp.run_until(cpu, lambda: in_select(cpu), "the level select")
         scans(cpu, "", 1)
         zp.check(in_select(cpu), "9 didn't open the level select")
-        zp.check(shown(cpu) == (LEVEL + 1, f" LEVEL SELECT {LEVEL + 1:02d} "), f"9: {shown(cpu)}")
-        for k in "QQA":
+        zp.check(shown(cpu) == (LEVEL + 1, f" LEVEL SELECT  {LEVEL + 1:02d} "), f"9: {shown(cpu)}")
+        for k in ("RIGHT", "RIGHT", "LEFT"):
             tap(cpu, k)
-        zp.check(shown(cpu)[0] == LEVEL + 2, f"Q Q A: level {shown(cpu)[0]}, not {LEVEL + 2}")
+        zp.check(shown(cpu)[0] == LEVEL + 2, f"right right left: level {shown(cpu)[0]}, not {LEVEL + 2}")
         start_level(cpu)
         zp.check(cpu.rd(sym["level"]) == LEVEL + 2, f"level {cpu.rd(sym['level'])}, not {LEVEL + 2}")
         zp.check(cpu.rd(sym["wave_number"]) == 1, f"wave {cpu.rd(sym['wave_number'])}, not 1")
@@ -138,17 +146,16 @@ def test_key_9():
 
 
 def test_key_9_limits():
-    """A stops at 1, Q at LEVEL_LAST (held, they repeat); 9 again goes back to
-    the level, as it was"""
+    """Left stops at 1, right at LEVEL_LAST (held, they repeat); 9 again goes back to the level, as it was"""
     sd, cpu = game()
     try:
         cpu.keys = {"9"}
         zp.run_until(cpu, lambda: in_select(cpu), "the level select")
         scans(cpu, "", 1)
-        scans(cpu, "A", 60)              # (held: repeating, down to 1)
-        zp.check(shown(cpu)[0] == 1, f"A held: level {shown(cpu)[0]}, not 1")
-        scans(cpu, "Q", 200)
-        zp.check(shown(cpu)[0] == sym["LEVEL_LAST"], f"Q held: level {shown(cpu)[0]}")
+        scans(cpu, "LEFT", 60)           # (held: repeating, down to 1)
+        zp.check(shown(cpu)[0] == 1, f"left held: level {shown(cpu)[0]}, not 1")
+        scans(cpu, "RIGHT", 200)
+        zp.check(shown(cpu)[0] == sym["LEVEL_LAST"], f"right held: level {shown(cpu)[0]}")
         scans(cpu, "", 1)
         cpu.keys = {"9"}
         zp.run_until(cpu, lambda: cpu.pc == sym["main_loop"], "the game again", limit=20_000_000)
@@ -162,13 +169,13 @@ def test_key_9_limits():
 
 
 def test_key_9_level_1():
-    """Level 1 can be picked (A from the next)"""
+    """Level 1 can be picked (left from the next)"""
     sd, cpu = game()
     try:
         cpu.keys = {"9"}
         zp.run_until(cpu, lambda: in_select(cpu), "the level select")
         scans(cpu, "", 1)
-        scans(cpu, "A", 60)
+        scans(cpu, "LEFT", 60)
         scans(cpu, "", 1)
         start_level(cpu)
         zp.check(cpu.rd(sym["level"]) == 1, f"level {cpu.rd(sym['level'])}, not 1")

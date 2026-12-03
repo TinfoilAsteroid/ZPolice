@@ -1172,6 +1172,9 @@ next_level:
         call engine_start               ; interrupt plays them)
         call base_init                  ; the pad and terrace, at full strength
         MAP_CHANGED                     ; (and the level's map: load_level)
+    IFDEF PI_ACCEL
+        call pi_level                   ; the Pi's settings (piaccel.asm)
+    ENDIF
         nextreg LOGIC_MMU,PAGE_WEAPONS
         call weapons_reset
         call l2_game_mode               ; Layer 2 256x192 again, if a screen
@@ -2018,19 +2021,35 @@ txt_pause_quit: db " X: QUIT, NO SAVE ", 0
 
     IFNDEF RELEASE
 ;------------------------------------------------------------------------------
-; Debug, key 9 (debug_killall, weapons.asm): pick a level.  LEVEL SELECT nn
-; over the view, as PAUSED is, from the next level (this one if the last).
-; Q up, A down (fixed keys; held, they repeat), 1 to LEVEL_LAST.  SPACE goes
-; there: the load-out screen, then the level from its first wave (the one
-; being played is left, no level complete).  9 again carries on with this
-; one.  Nothing moves meanwhile.  Needs the input page in slot 7.
+; Debug, key 9 (debug_killall, weapons.asm): pick a level, and (PI_ACCEL) the
+; Pi's settings.  A box over the view, as PAUSED is, nothing moving:
+;   LEVEL SELECT nn   from the next level (this one if the last), 1 to
+;                     LEVEL_LAST
+;   PI FILL ON / OFF  pi_cfg_fill: the Pi draws the view, or the Next
+;   PI QUIET ON / OFF pi_cfg_quiet: the Pi logs nothing, or its times
+;   PI READ  nn MHZ   pi_cfg_up: the SPI clock, the Pi reading (1-28 MHz)
+;   PI WRITE nn MHZ   pi_cfg_down: the Pi writing
+; Cursor up / down choose a line (yellow), left / right change it (a number
+; down / up, held they repeat; a toggle off / on).  SPACE goes to the level
+; shown: the load-out screen, then the level from its first wave (the Pi's
+; settings sent as it starts: pi_level).  9 carries on with this one (the
+; settings then go at the next level's start).  Needs the input page in
+; slot 7.
 ;------------------------------------------------------------------------------
-DLS_ROW         equ 7               ; ULA character row and column of the box
-DLS_COL         equ (32-(txt_dls_end-txt_dls))/2
-DLS_ROW2        equ 9               ; and of the keys' line
+    IFDEF PI_ACCEL
+DLS_ITEMS       equ 5
+    ELSE
+DLS_ITEMS       equ 1
+    ENDIF
+DLS_ROW         equ 5               ; ULA character row of the first line
+DLS_COL         equ (32-DLS_W+1)/2  ; and the lines' column
+DLS_W           equ 19              ; each line's bytes: 18 characters, 0
+DLS_ROW2        equ DLS_ROW+DLS_ITEMS+1     ; the keys' line
 DLS_COL2        equ (32-(txt_dls_keys_end-txt_dls_keys))/2
-DLS_REPEAT      equ 20              ; Q / A held: frames before repeating,
-DLS_RATE        equ 3               ; then a level every this many frames
+DLS_REPEAT      equ 20              ; a key held: frames before repeating,
+DLS_RATE        equ 3               ; then a step every this many frames
+DLS_SEL_ATTR    equ 2<<3 | C_YEL    ; the line chosen: yellow on black
+DLS_MHZ_MAX     equ 28
 
 debug_level_select:
         ld a,(level)                    ; from the next level
@@ -2040,52 +2059,105 @@ debug_level_select:
 .l:     ld (dls_level),a
         xor a
         ld (dls_hold),a
+        ld (dls_item),a
 .draw:  call dls_show
 .w:     call menu_frame
         call kbd_scan
         ld hl,KB_9                      ; carry on with this level
         call key_code_pressed
-        jr nz,.back
+        jp nz,.back
         ld hl,KB_SPACE                  ; go
         call key_code_pressed
-        jr nz,.go
-        ld hl,KB_Q
-        call dls_key
-        jr z,.dn
-        ld a,(dls_level)
-        cp LEVEL_LAST
-        jr nc,.w
-        inc a
-        ld (dls_level),a
+        jp nz,.go
+        ld hl,KB_UP                     ; the line above
+        call key_code_pressed
+        jr z,.nu
+        ld a,(dls_item)
+        or a
+        jr z,.w
+        dec a
+        ld (dls_item),a
         jr .draw
-.dn:    ld hl,KB_A
+.nu:    ld hl,KB_DOWN                   ; the line below
+        call key_code_pressed
+        jr z,.nd
+        ld a,(dls_item)
+        inc a
+        cp DLS_ITEMS
+        jr nc,.w
+        ld (dls_item),a
+        jr .draw
+.nd:    ld hl,KB_RIGHT
+        call dls_key
+        jr z,.nr
+        ld c,1                          ; up / on
+        call dls_change
+        jr .draw
+.nr:    ld hl,KB_LEFT
         call dls_key
         jr z,.w
-        ld a,(dls_level)
-        cp 2
-        jr c,.w
-        dec a
-        ld (dls_level),a
+        ld c,0                          ; down / off
+        call dls_change
         jr .draw
-.go:    ld a,(dls_level)                ; that level, from its first wave
+.go:    call dls_clear                  ; (the box off: the load-out next)
+        ld a,(dls_level)                ; that level, from its first wave
         ld (level),a
         ld a,1
         ld (resume_wave),a
         ld sp,stack_top
         jp loadout_go
-.back:  ld hl,txt_dls_off               ; the box gone: the view again
-        ld de,DLS_ROW<<8 | DLS_COL
-        ld c,VIEW_ATTR
-        call menu_print
-        ld hl,txt_dls_keys_off
-        ld de,DLS_ROW2<<8 | DLS_COL2
-        ld c,VIEW_ATTR
-        call menu_print
+.back:  call dls_clear                  ; the box gone: the view again
         jp clock_reset
 
-; The box, with dls_level's number
-dls_show:
-        ld a,(dls_level)
+; The chosen line's value changed: C = 1 up (on), 0 down (off)
+dls_change:
+        ld a,(dls_item)
+        or a
+        jr nz,.pi
+        ld a,(dls_level)                ; the level, 1 to LEVEL_LAST
+        dec c
+        jr z,.lup
+        cp 2
+        ret c
+        dec a
+        ld (dls_level),a
+        ret
+.lup:   cp LEVEL_LAST
+        ret nc
+        inc a
+        ld (dls_level),a
+        ret
+.pi:
+    IFDEF PI_ACCEL
+        cp 1
+        jr nz,.q
+        ld a,c                          ; fill: on / off
+        ld (pi_cfg_fill),a
+        ret
+.q:     cp 2
+        jr nz,.mhz
+        ld a,c                          ; quiet: on / off
+        ld (pi_cfg_quiet),a
+        ret
+.mhz:   ld hl,pi_cfg_up+1               ; a clock's whole MHz (the 8.8's high
+        cp 3                            ; byte), 1 to DLS_MHZ_MAX
+        jr z,.m
+        ld hl,pi_cfg_down+1
+.m:     ld a,(hl)
+        dec c
+        jr z,.mup
+        cp 2
+        ret c
+        dec (hl)
+        ret
+.mup:   cp DLS_MHZ_MAX
+        ret nc
+        inc (hl)
+    ENDIF
+        ret
+
+; A (0-99) into HL's two characters
+dls_num2:
         ld b,'0'
 .t:     cp 10
         jr c,.u
@@ -2093,17 +2165,82 @@ dls_show:
         inc b
         jr .t
 .u:     add a,'0'
-        ld hl,dls_num
         ld (hl),b
         inc hl
         ld (hl),a
+        ret
+
+; The box: each line with its value, the chosen one yellow; then the keys
+dls_show:
+        ld a,(dls_level)
+        ld hl,dls_num
+        call dls_num2
+    IFDEF PI_ACCEL
+        ld a,(pi_cfg_fill)
+        ld hl,dls_fill
+        call dls_onoff
+        ld a,(pi_cfg_quiet)
+        ld hl,dls_quiet
+        call dls_onoff
+        ld a,(pi_cfg_up+1)
+        ld hl,dls_up
+        call dls_num2
+        ld a,(pi_cfg_down+1)
+        ld hl,dls_down
+        call dls_num2
+    ENDIF
         ld hl,txt_dls
         ld de,DLS_ROW<<8 | DLS_COL
+        xor a                           ; (the line's number)
+.ln:    push af
         ld c,PAUSE_ATTR
-        call menu_print
+        ld b,a
+        ld a,(dls_item)
+        cp b
+        jr nz,.p
+        ld c,DLS_SEL_ATTR
+.p:     push de
+        call menu_print                 ; (HL past the 0: the next line)
+        pop de
+        inc d
+        pop af
+        inc a
+        cp DLS_ITEMS
+        jr nz,.ln
         ld hl,txt_dls_keys
         ld de,DLS_ROW2<<8 | DLS_COL2
         ld c,PAUSE_ATTR
+        jp menu_print
+
+    IFDEF PI_ACCEL
+; A = 0 / 1 -> "OFF" / "ON " at HL
+dls_onoff:
+        or a
+        ld de,txt_off
+        jr z,.c
+        ld de,txt_on
+.c:     ex de,hl
+        ld bc,3
+        ldir
+        ret
+    ENDIF
+
+; The box and the keys off, the view's own colours back
+dls_clear:
+        ld de,DLS_ROW<<8 | DLS_COL
+        ld b,DLS_ITEMS
+.ln:    push bc
+        push de
+        ld hl,txt_dls_off
+        ld c,VIEW_ATTR
+        call menu_print
+        pop de
+        inc d
+        pop bc
+        djnz .ln
+        ld hl,txt_dls_keys_off
+        ld de,DLS_ROW2<<8 | DLS_COL2
+        ld c,VIEW_ATTR
         jp menu_print
 
 ; HL = a key code (KB_...): NZ to step a level: just pressed, or held
@@ -2133,15 +2270,32 @@ dls_key:
         xor a
         ret
 
-txt_dls:        db " LEVEL SELECT "
+txt_dls:        db " LEVEL SELECT  "
 dls_num:        db "00 ", 0
 txt_dls_end:
-txt_dls_off:    db "                 ", 0
+        ASSERT txt_dls_end - txt_dls == DLS_W
+    IFDEF PI_ACCEL
+                db " PI FILL      "
+dls_fill:       db "OFF ", 0
+                db " PI QUIET     "
+dls_quiet:      db "ON  ", 0
+                db " PI READ    "
+dls_up:         db "00 MHZ", 0
+                db " PI WRITE   "
+dls_down:       db "00 MHZ", 0
+        ASSERT dls_fill + 5 - txt_dls_end == txt_dls_end - txt_dls
+        ASSERT dls_up + 7 - (dls_quiet + 5) == txt_dls_end - txt_dls
+txt_on:         db "ON "
+txt_off:        db "OFF"
+    ENDIF
+txt_dls_off:    db "                  ", 0
         ASSERT $ - txt_dls_off == txt_dls_end - txt_dls
-txt_dls_keys:   db " Q/A: LEVEL  SPACE: GO  9: BACK ", 0
+txt_dls_keys:   db " ARROWS: SET  SPACE: GO  9: BACK", 0
 txt_dls_keys_end:
 txt_dls_keys_off: db "                                ", 0
         ASSERT $ - txt_dls_keys_off == txt_dls_keys_end - txt_dls_keys
+        ASSERT txt_dls_keys_end - txt_dls_keys <= 33
+dls_item:       db 0                    ; the line chosen (0: the level)
 dls_level:      db 0                    ; the level shown
 dls_hold:       db 0                    ; frames Q / A held (dls_key)
     ENDIF
@@ -2956,7 +3110,7 @@ pi_mailbox:
         ELSE
         db GRID, VIEW_H, VIEW_CY, NEAR, VOID_CODE, 0
         ENDIF
-        db 0, PAGE_L2_B, MAP_GHOST_MID  ; Horizon, CanvasPage, Grey
+        db 0, PAGE_L2_B, MAP_GHOST_DARK ; Horizon, CanvasPage, Grey (mid grey)
         IFDEF SKY_IS_WALL
         db WALL_FAMILY*4+SHADE_FACE     ; Sky (the wall: clear_screen's)
         ELSE
@@ -2968,6 +3122,9 @@ pi_mailbox:
         db PAGE_ZOMBIE
         dw zombies - ZOMBIE_ADDR, humans - ZOMBIE_ADDR
         db NMON, ZREC, HUMAN_MAX, HREC
+        db 0                            ; CfgSeq (the settings: pi_level)
+        dw $0400, $0B00
+        db 1, 0
         ds PIMB_LIST - ($ - pi_mailbox), 0
         db PI_LIST_END
         ASSERT PIMB_GREY == PIMB_FLAGS + 3 && PIMB_FIGS_SEQ < PIMB_CAMERA

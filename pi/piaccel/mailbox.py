@@ -55,6 +55,12 @@ NMON = 133              # assembled: NMON, ZREC, HUMAN_MAX, HREC
 ZREC = 134
 HUMAN_MAX = 135
 HREC = 136
+CFG_SEQ = 137           # Z80, each level: the settings' count (pi_level), then the settings:
+CFG_UP = 138            # DW the SPI clock reading the Next, MHz 8.8 (pi/c)
+CFG_DOWN = 140          # DW writing to it
+CFG_QUIET = 142         # 1: log nothing
+CFG_FILL = 143          # 1: the Pi draws the view (pi/c --fill)
+MODE = 144              # Z80, each frame: the Present mark it was posted under
 LIST = 160              # Pi: the list, to the end of the page
 SIZE = 0x2000
 HEADER = 160            # the bytes read each poll
@@ -67,10 +73,13 @@ ST_DONE = 2
 ST_ERROR = 3
 PRESENT_MARK = ord("P")  # present, the maths only (this package)
 FILL_MARK = ord("F")     # present, and it draws the whole view (pi/c)
+DOTS_MARK = ord("S")     # present, its list has the street dots and strips (pi/c's default)
 FLAG_WALL = 1           # SKY_IS_WALL
 
 LIST_END = 0            # the list's entries: n (1..127) a polygon (n, colour, n x (x, y)),
 LIST_FIG = 0x80         # LIST_FIG, DW map index: a cell with figures, LIST_END
+LIST_STRIP = 0x82       # a strip: colour, first row, rows, then each row's left and right x (pi/c)
+LIST_DOTS = 0x83        # street dots: how many, then x, row each (pi/c)
 
 ERR_INTERNAL = 1        # ERROR's codes: the maths failed,
 ERR_BAD_MAILBOX = 2     #   a value out of range,

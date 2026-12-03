@@ -165,9 +165,31 @@ Without a Pi, or with one that stops answering, the Z80 draws the city itself (`
 
 The game logic doesn't run again until the list is drawn, so the map doesn't change under the Pi.
 
+### The Next's settings for the Pi (from 2026-12-03)
+
+Four variables on the Next (`piaccel.asm`, in the resident page), sent to the Pi at each level's start (`pi_level`, from `next_level`: copied to the mailbox at 138 to 143, then CfgSeq at 137 counted on) and taken up by the Pi before its next frame. They override the Pi's command line.
+
+| Variable | Default | |
+|---|---|---|
+| `pi_cfg_up` | `$0400` (4.0) | DW, MHz 8.8: the SPI clock for data from the Next to the Pi (the Pi reading) |
+| `pi_cfg_down` | `$0B00` (11.0) | DW, MHz 8.8: from the Pi to the Next (the Pi writing) |
+| `pi_cfg_quiet` | 1 | 1: the Pi logs nothing; 0: the settings and every 50th frame's times (`/ram/piaccel.log` when the game started it) |
+| `pi_cfg_fill` | 0 | 1: the Pi draws the view (as `--fill`), the Next only the figures; 0: the Pi's maths, the Next draws |
+
+Drawing changing hands changes the Pi's Present mark (`S` or `F`). `pi_begin` notes the mark each frame is posted under (offset 144, Mode), and the Pi lets go of a frame posted under another one (the Next draws it, as it chose), so the switch is clean.
+
+### Strips and the dots from the Pi (from 2026-12-03)
+
+Profiled in the emulator (the ten render views, the Pi's time not counted), the Next's frame in the default mode was 28.9 ms, of which `fill_poly` 15.4 ms (edge walking 3 ms of it), `draw_dots` 2.9 ms, `clear_screen` 2.5 ms; the figures (projection and drawing) 0.7 ms and the rounds and particles 0.3 ms. So:
+
+- **Strips** (`LIST_STRIP`, `$82`): each visible polygon is sent as only its own pixels, the ones it ends up owning in the Pi's picture: strips of rows with one span each (colour, first row, rows, then each row's left and right x). The Z80 puts them in `TA` / `TB` and fills from there (`fill_from_tables`, `fill_poly`'s spans and blocks, DMA+ included): no edges walked, nothing filled twice. The figures still go in between in the painter's order: a nearer polygon's strips are its pixels in front of them. A frame whose strips don't fit the mailbox goes as polygons (`--no-strips` always).
+- **The street dots** (`LIST_DOTS`, `$83`) at the head of the list: the Pi works them out anyway; the Z80 only plots them (`draw_dots` skipped: the Pi marks itself `S`). They can land a pixel off where the Z80 would put them.
+- Result: the Next's frame 28.9 -> 20.1 ms (fill 8.2 ms); the list 0.4 to 1.9K a frame (under 2 ms to write at 11 MHz). `test_c_culls`: every picture the whole list's but for the dots.
+- **Not done: the figures, rounds and explosions projected by the Pi** (point 5): they take about 1 ms of the Next's 20, for a rewrite of the figure, bullet and particle drawing (and the Pi reading their records each frame). Left until the hardware's log says otherwise.
+
 ### Two clocks, the map copied, the frame in two stages (from 2026-12-03)
 
-- **Two SPI clocks:** `--read-hz` (3 MHz by default) for reading the Next and `--write-hz` (6 MHz) for writing to it, as a real Next managed (`--hz` sets both). Each exchange carries its own clock (`spidev`'s per-transfer speed).
+- **Two SPI clocks:** `--read-hz` (4 MHz by default) for reading the Next and `--write-hz` (11 MHz) for writing to it, as a real Next managed (`--hz` sets both). Each exchange carries its own clock (`spidev`'s per-transfer speed).
 - **The map copied:** the Pi keeps the whole map (`city_map`, `city_col`, 8K) and reads it again only when the mailbox's MapVer (offset 30, `map_ver`) changes: the game counts it on (`MAP_CHANGED`) wherever it changes a cell's code or colour: each level's start, a base tile destroyed, the devil's buildings coming down. The figures' marks in the map change every frame, so the Pi puts its own in from the monsters' and humans' records (+19,+20 and +11,+12, the cells they mark). That saves about 3K of reading a frame (~8 ms at 3 MHz). `--no-cull` still reads the rows fresh, as the Python does.
 - **Two stages:** `pi_begin` now runs as soon as the camera is set (`setup_frame`), before the rest of the game logic, and the Pi works out the buildings and fills them (for the occlusion; with `--fill`, draws and sends the view) **while the Next moves the monsters, the specials, the rounds and the humans**. `pi_figs`, after the logic, sets FigsSeq (offset 31) = FrameSeq and copies `htab` again; the Pi then reads the figures' records, merges their cells into the order (each after its cell's building) and sends the list. The Next draws the HUD (the lower third, the gauges) while it waits, then the view. GAME OVER and level complete cancel the frame (`pi_cancel`). The Python waits for FigsSeq and does the whole frame then.
 - **The log** (every 50 frames, without `--quiet`): the time from the camera to the list, split into the buildings (stage A), sending the view (`--fill`) and the figures and the list (stage B), and how often the map was read.
@@ -205,7 +227,7 @@ The Z80 (`pi_begin`) sees the `F` and sets `pi_skip`: `pi_clear` and `pi_dots` (
 - **Each figure's rectangle:** the Pi reads the monsters' and humans' records (the zombie page, 5: offsets 128 to 136 say where and how big) and bounds each figure by its position, feet, height and width for its type (a zombie 26 high, a ghoul 13, a lich 52, ghosts and banshees 64, the devil 597, humans 32), plus 2 pixels; a cell with no record found gets two cells round it up to 2048 above the camera.
 - **The redraws:** every visible polygon after a figure that touches a "dirty" 8 x 8 tile of the screen (one a figure's rectangle, or a polygon already in the list, covers) goes in the list and makes its own tiles dirty. From the moment a tile turns dirty everything visible after it that touches it is redrawn by the Z80 in order over the Pi's picture, so the tile ends up as the whole list would leave it.
 
-**Options:** `--grey-roofs` (the roofs in the grey at offset 25, `MAP_GHOST_MID`: the proof it's the Pi drawing), `--z80-trig` (the Z80's S7.8 sines and whole world units, so the picture is the Z80's own; by default the Pi's own sines and cosines from the fractional heading and pitch, and the camera's fraction of a world unit), `--no-fill` (the maths only, the whole list for the Z80, as the Python does). Every 50 frames it prints the frame's time, split into the maths and drawing and the sending.
+**Options:** `--grey-roofs` (the roofs in the mid grey at offset 25, `MAP_GHOST_DARK`: the proof it's the Pi drawing; always on when the Next's `pi_cfg_fill` turns filling on), `--z80-trig` (the Z80's S7.8 sines and whole world units, so the picture is the Z80's own; by default the Pi's own sines and cosines from the fractional heading and pitch, and the camera's fraction of a world unit), `--no-fill` (the maths only, the whole list for the Z80, as the Python does). Every 50 frames it prints the frame's time, split into the maths and drawing and the sending.
 
 **In the emulator** (`tests/test_piaccel.py`):
 - `test_c_draws_the_view` (`--fill --z80-trig`): each of the ten views is the Z80's own picture (`tests/ref/render.ref`) but for the edges' rounding, as before; `fill_poly` runs 0 to 14 times a frame instead of 35 to 64, and the **Z80's frame time falls from 17.7 M T to 3.0 M T over the ten views (-83%)**, the Pi's time not counted.
@@ -231,7 +253,7 @@ The Z80 (`pi_begin`) sees the `F` and sets `pi_skip`: `pi_clear` and `pi_dots` (
 | 17 to 22 | `GRID`, `VIEW_H`, `VIEW_CY`, `NEAR`, `VOID_CODE`, flags (bit 0: `SKY_IS_WALL`) | assembled |
 | 23 | the horizon row (`horizon`) | Z80, each frame |
 | 24 | the shadow Layer 2's first 8K page (`$13` x 2) | Z80, each frame |
-| 25 to 28 | the grey (`MAP_GHOST_MID`), the sky's colour (the wall's with `SKY_IS_WALL`), the ground's, the dots' | assembled |
+| 25 to 28 | the roofs' mid grey (`MAP_GHOST_DARK`), the sky's colour (the wall's with `SKY_IS_WALL`), the ground's, the dots' | assembled |
 | 29 | `dot_r` | Z80, each frame |
 | 32 | the camera: `cam_x` (3), `cam_z` (3), `cam_y` (2), `yaw_frac`, `yaw`, `pitch_frac`, `pitch` | Z80, each frame |
 | 44 | `sin_y`, `cos_y`, `sin_p`, `cos_p` (S7.8, DW each) | Z80, each frame |

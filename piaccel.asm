@@ -75,7 +75,7 @@ PIMB_FLAGS      equ 22          ; PI_FLAG_*
 PIMB_HORIZON    equ 23          ; the horizon row (setup_frame)  Z80, each frame
 PIMB_CANVAS_PAGE equ 24         ; the 8K page of the shadow   Z80, each frame
                                 ; Layer 2's first row (NextReg $13 * 2)
-PIMB_GREY       equ 25          ; a grey (MAP_GHOST_MID): the assembled
+PIMB_GREY       equ 25          ; a mid grey (MAP_GHOST_DARK): the assembled
                                 ; roofs of a Pi showing it draws (--grey-roofs)
 PIMB_SKY        equ 26          ; the view's colours: sky     assembled
 PIMB_GROUND     equ 27          ;   (the wall's, SKY_IS_WALL), ground,
@@ -97,6 +97,14 @@ PIMB_NMON       equ 133         ; NMON, ZREC, HUMAN_MAX, HREC
 PIMB_ZREC       equ 134
 PIMB_HUMAN_MAX  equ 135
 PIMB_HREC       equ 136
+PIMB_CFG_SEQ    equ 137         ; the settings' count: + 1 each level  Z80
+PIMB_CFG_UP     equ 138         ; DW the SPI clock, Next to Pi (the Pi
+                                ; reading), MHz 8.8                    Z80
+PIMB_CFG_DOWN   equ 140         ; DW Pi to Next (the Pi writing)       Z80
+PIMB_CFG_QUIET  equ 142         ; 1: the Pi logs nothing               Z80
+PIMB_CFG_FILL   equ 143         ; 1: the Pi draws the view (--fill)    Z80
+PIMB_MODE       equ 144         ; the Present mark this frame was posted
+                                ; under (what the Z80 draws by)         Z80
 PIMB_LIST       equ 160         ; the list, to the end of the page   Pi
 PIMB_SIZE       equ MEMBANK_SIZE
 
@@ -108,10 +116,16 @@ PI_ST_DONE      equ 2           ; the list is there
 PI_ST_ERROR     equ 3           ; no list (PIMB_ERROR says why)
 PI_PRESENT_MARK equ 'P'         ; present, the maths only (the Python)
 PI_FILL_MARK    equ 'F'         ; present, and it fills: the whole view (the C)
+PI_DOTS_MARK    equ 'S'         ; present, its list has the street dots and
+                                ; strips (the C's default): no draw_dots
 PI_FLAG_WALL    equ 1           ; SKY_IS_WALL: the perimeter drawn to camera
                                 ; height, every side in the base shade
 PI_LIST_END     equ 0
 PI_LIST_FIG     equ $80
+PI_LIST_STRIP   equ $82         ; a strip: colour, first row, rows, then each
+                                ; row's left and right x (the polygon's pixels
+                                ; that show: filled from TA / TB, no edges)
+PI_LIST_DOTS    equ $83         ; street dots: how many (1-255), then x, row each
 PI_WAIT_OUTER   equ 8           ; x 65536 polls (~60 T each): ~1.1 s at 28 MHz
 PI_RETRY_FRAMES equ 50          ; frames the Z80 draws itself after a time out
 
@@ -120,8 +134,23 @@ PI_RETRY_FRAMES equ 50          ; frames the Z80 draws itself after a time out
 HTAB_SIZE       equ 64
         ASSERT PIMB_HTAB + HTAB_SIZE <= PIMB_LIST
 
+; The Pi's settings, sent at each level's start (pi_level) and taken up by the
+; Pi then: change them any time before (a menu, a debugger)
+pi_cfg_up:      dw $0400        ; the SPI clock reading the Next, MHz 8.8: 4.0
+pi_cfg_down:    dw $0B00        ;   and writing to it: 11.0 (both as a real
+                                ;   Next managed, 2026-12)
+pi_cfg_quiet:   db 1            ; 1: the Pi logs nothing (0: its frame times)
+pi_cfg_fill:    db 0            ; 1: the Pi draws the view (its roofs mid grey,
+                                ; to see it is), the Next only the
+                                ; figures (0: the Pi's maths, the Next draws)
+        ASSERT pi_cfg_down == pi_cfg_up + 2 && pi_cfg_quiet == pi_cfg_up + 4
+        ASSERT pi_cfg_fill == pi_cfg_up + 5
+        ASSERT PIMB_CFG_DOWN == PIMB_CFG_UP + 2 && PIMB_CFG_QUIET == PIMB_CFG_UP + 4
+        ASSERT PIMB_CFG_FILL == PIMB_CFG_UP + 5 && PIMB_CFG_FILL < PIMB_LIST
+
 pi_pending:     db 0            ; this frame went to the Pi: wait for it
 pi_skip:        db 0            ; and it draws the view: no clear, no dots
+pi_nodots:      db 0            ; or its list has the dots: no draw_dots
 pi_seq:         db 0            ; the last FrameSeq sent
 pi_offline:     db 0            ; frames left drawing on the Z80
 pi_timeouts:    dw 0            ; frames the Pi missed
@@ -160,20 +189,23 @@ pi_begin:
         xor a
         ld (pi_pending),a
         ld (pi_skip),a
+        ld (pi_nodots),a
         nextreg OCC_MMU,PAGE_PIACCEL
         ld a,(PI_MB+PIMB_PRESENT)
         cp PI_PRESENT_MARK
         jr z,.on
+        cp PI_DOTS_MARK
+        jr z,.on
         cp PI_FILL_MARK
-        jr nz,.off                      ; no Pi: the Z80 draws
+        jp nz,.off                      ; no Pi: the Z80 draws
 .on:
         ld a,(PI_MB+PIMB_STATUS)
         cp PI_ST_DONE
-        jr z,.late
+        jp z,.late
         cp PI_ST_ERROR
-        jr z,.late
+        jp z,.late
         or a
-        jr nz,.off                      ; still on a timed out frame
+        jp nz,.off                      ; still on a timed out frame
         ld a,(pi_offline)
         or a
         jr z,.use
@@ -182,6 +214,8 @@ pi_begin:
         jr .off
 .use:   ld a,PI_CMD_WAIT                ; (the block changes under it)
         ld (PI_MB+PIMB_COMMAND),a
+        ld a,(PI_MB+PIMB_PRESENT)       ; the mark it's drawn by (a Pi that
+        ld (PI_MB+PIMB_MODE),a          ; has changed since lets it go)
         ld a,(horizon)
         ld (PI_MB+PIMB_HORIZON),a
         ld a,(dot_r)
@@ -215,7 +249,11 @@ pi_begin:
         ld a,1
         ld (pi_pending),a
         ld a,(PI_MB+PIMB_PRESENT)       ; a Pi that fills: the view is its
-        cp PI_FILL_MARK
+        cp PI_DOTS_MARK                 ; (or its list has the dots)
+        jr nz,.nd
+        ld (pi_nodots),a
+        jr .off
+.nd:    cp PI_FILL_MARK
         jr nz,.off
         ld (pi_skip),a
 .off:   nextreg OCC_MMU,PAGE_OCC0
@@ -224,6 +262,19 @@ pi_begin:
         ld (PI_MB+PIMB_STATUS),a
         ld (pi_offline),a
         jr .off
+
+; Each level's start (next_level): the Pi's settings to the mailbox, then
+; their count on, so the Pi takes them up before its next frame
+pi_level:
+        nextreg OCC_MMU,PAGE_PIACCEL
+        ld hl,pi_cfg_up
+        ld de,PI_MB+PIMB_CFG_UP
+        ld bc,6
+        ldir
+        ld hl,PI_MB+PIMB_CFG_SEQ
+        inc (hl)
+        nextreg OCC_MMU,PAGE_OCC0
+        ret
 
 ; main_loop, after the game logic: the figures have moved (and the map's
 ; marks are theirs): the frame's second half to the Pi, with the heights
@@ -251,6 +302,7 @@ pi_cancel:
         xor a
         ld (pi_pending),a
         ld (pi_skip),a
+        ld (pi_nodots),a
         nextreg OCC_MMU,PAGE_PIACCEL
         ld a,PI_CMD_WAIT
         ld (PI_MB+PIMB_COMMAND),a
@@ -275,9 +327,11 @@ pi_clear:
     ENDIF
 
 ; main_loop, in place of draw_dots: the street dots unless the Pi draws them
+; or sends them in its list
 pi_dots:
         ld a,(pi_skip)
-        or a
+        ld hl,pi_nodots
+        or (hl)
         jp z,draw_dots
         ret
 
@@ -323,7 +377,13 @@ pi_draw_city:
 ; The Z80 draws the city after all: the view first, if the Pi was to draw it
 ; (pi_skip: not cleared, no dots)
 .z80:
-        ld a,(pi_skip)
+        ld a,(pi_nodots)                ; (the dots were to come in the list)
+        or a
+        jr z,.zs
+        xor a
+        ld (pi_nodots),a
+        call draw_dots
+.zs:    ld a,(pi_skip)
         or a
         jp z,draw_city
         xor a
@@ -352,9 +412,13 @@ pi_draw_list:
 .next:  ld a,(hl)
         inc hl
         or a
-        jr z,.end                       ; PI_LIST_END
+        jp z,.end                       ; PI_LIST_END
         cp PI_LIST_FIG
-        jr z,.fig
+        jp z,.fig
+        cp PI_LIST_STRIP
+        jr z,.strip
+        cp PI_LIST_DOTS
+        jr z,.dots
         ld (p2n),a                      ; a polygon: n corners
         ld b,a
         ld a,(hl)
@@ -383,6 +447,49 @@ pi_draw_list:
         call fill_poly
         pop hl
         jr .next
+.strip: ld a,(hl)                       ; a strip: its colour,
+        inc hl
+        ld (face_col),a
+        ld e,(hl)                       ; first row,
+        inc hl
+        ld a,e
+        ld (fy0),a
+        ld b,(hl)                       ; rows,
+        inc hl
+        add a,b
+        dec a
+        ld (fy1),a
+.sr:    ld d,high TA                    ; each row's left (TA) and right (TB)
+        ld a,(hl)
+        inc hl
+        ld (de),a
+        inc d
+        ld a,(hl)
+        inc hl
+        ld (de),a
+        inc e
+        djnz .sr
+        push hl
+        call fill_from_tables           ; (city.asm: fill_poly's spans)
+        pop hl
+        jp .next
+.dots:  ld b,(hl)                       ; street dots: how many,
+        inc hl
+.dl:    ld e,(hl)                       ; each one's x
+        inc hl
+        ld a,(hl)                       ; and row
+        inc hl
+        push hl
+        push bc
+        ld l,e
+        call seg_map                    ; (keeps L)
+        ld h,a
+        ld (hl),DOT_COL
+        pop bc
+        pop hl
+        djnz .dl
+        jp .next
+        ASSERT TB == TA + 256 && low TA == 0
 .fig:   ld e,(hl)
         inc hl
         ld d,(hl)
@@ -397,7 +504,7 @@ pi_draw_list:
         call human_cell
         nextreg OCC_MMU,PAGE_PIACCEL
         pop hl
-        jr .next
+        jp .next
 .end:   nextreg OCC_MMU,PAGE_OCC0
         ret
         ASSERT high p2buf == high (p2buf + 4*15 + 1)    ; (inc e: 15 corners)

@@ -83,6 +83,12 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define MB_LIST_LEN 52
 #define MB_STATS 54
 #define MB_HTAB 64
+#define MB_CFG_SEQ 137                   /* the Next's settings for the Pi, sent at each level's start */
+#define MB_CFG_UP 138                    /* DW MHz 8.8: the clock reading the Next */
+#define MB_CFG_DOWN 140                  /* DW: writing to it */
+#define MB_CFG_QUIET 142
+#define MB_CFG_FILL 143
+#define MB_MODE 144                      /* the Present mark the Z80 posted this frame under */
 #define MB_FIG_PAGE 128
 #define MB_ZOMBIES_AT 129
 #define MB_HUMANS_AT 131
@@ -101,9 +107,12 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define ST_ERROR 3
 #define PRESENT_MARK 'P'                 /* present, the maths only (the Z80 fills: --no-fill) */
 #define FILL_MARK 'F'                    /* present, and drawing the whole view */
+#define DOTS_MARK 'S'                    /* present, its list with the dots and strips (the default) */
 #define FLAG_WALL 1
 #define LIST_END 0
 #define LIST_FIG 0x80
+#define LIST_STRIP 0x82                  /* colour, first row, rows, then each row's left and right x */
+#define LIST_DOTS 0x83                   /* how many (1-255), then x, row each */
 #define ERR_INTERNAL 1
 #define ERR_BAD_MAILBOX 2
 #define ERR_LIST_FULL 3
@@ -181,8 +190,10 @@ void city_frame(const View *v, const City *c, Frame *f);
  * into out, each figure after its cell's building */
 void city_figs(const View *v, const City *c, const uint8_t *marks, Frame *figs);
 void merge_figs(const Frame *b, const Frame *figs, Frame *out);
-/* The street dots (draw_dots: each grid corner whose four cells are open, in view) into buf, colour col */
+/* The street dots (draw_dots: each grid corner whose four cells are open, in view) into buf, colour col;
+ * city_dots_list: their (x, y) into pts (at most max), how many */
 void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf);
+int city_dots_list(const View *v, const City *c, int dot_r, uint8_t (*pts)[2], int max);
 
 /* ---- fill.c ---- */
 /* The whole list, as the Z80 reads it (city.py's encode): length, or -1 too long, -2 a polygon of more than
@@ -201,6 +212,11 @@ int encode_figs(const Frame *f, const Frame *b, int view_h, int grey, const uint
  * buildings and the figures; b: the buildings alone, as filled (owner[] counts by their ids) */
 int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
                    int *figs, int *polys);
+/* As encode_visible, but each visible polygon as strips of only its own pixels (LIST_STRIP: rows of one span
+ * each, from owner[]): the Z80 fills nothing twice and walks no edges.  -1 if it doesn't fit (then the polygons
+ * instead) */
+int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
+                  int *figs, int *strips);
 
 /* ---- accel.c ---- */
 /* P_WAITING: a frame worked out, waiting for the view to be ready to draw into; P_LINK: the transport failed */
@@ -210,11 +226,15 @@ typedef struct {
     PiDebug *d;
     int fill;                            /* 1: draw the whole view into Layer 2 (--fill); 0: the list */
     int cull;                            /* 1: the list without what's hidden (the default; --no-cull: all) */
+    int strips;                          /* 1: the visible polygons as strips of their own pixels (the default) */
     int grey_roofs;                      /* 1: the roofs grey (proof the Pi draws them) */
+    int true_roofs;                      /* 1: never grey (--true-roofs: the tests' pictures) */
     int own_trig;                        /* 1: the Pi's own sines, cosines and the camera's fraction */
     int have_seq, last_seq;
     int pending, pend_seq;               /* the buildings worked out, waiting for the figures (FigsSeq) */
     int have_map, map_ver;               /* the map copied (whole, at map_ver) */
+    int have_cfg, cfg_seq;               /* the Next's settings taken up (at cfg_seq) */
+    int quiet;                           /* 1: no log of the frame times */
     unsigned long map_reads;             /* times the whole map was read */
     double t0;
     unsigned long frames, errors, pixels_bytes;

@@ -423,9 +423,9 @@ static int open_cell(const City *c, int i, int j)
     return code == 0 || code == c->v->vd;
 }
 
-void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf)
+int city_dots_list(const View *v, const City *c, int dot_r, uint8_t (*pts)[2], int max)
 {
-    int g = v->grid;
+    int g = v->grid, n = 0;
     for (int j = v->cz - dot_r; j <= v->cz + dot_r + 1; j++) {
         if (j < 0 || j > g)
             continue;
@@ -442,11 +442,19 @@ void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf)
             P3 p = camera_space(v, i * CELL, 0, j * CELL);
             if (outcode(v, p))
                 continue;
-            uint8_t xy[2];
-            project(v, p, 0, xy);
-            buf[xy[1] * 256 + xy[0]] = (uint8_t)col;
+            if (n < max)
+                project(v, p, 0, pts[n++]);
         }
     }
+    return n;
+}
+
+void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf)
+{
+    static uint8_t pts[4096][2];
+    int n = city_dots_list(v, c, dot_r, pts, 4096);
+    for (int k = 0; k < n; k++)
+        buf[pts[k][1] * 256 + pts[k][0]] = (uint8_t)col;
 }
 
 void city_figs(const View *v, const City *c, const uint8_t *marks, Frame *o)

@@ -230,3 +230,87 @@ void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *ow
         fill_one(e, view_h, (grey >= 0 && e->roof) ? (uint8_t)grey : e->col, (uint16_t)(k + 1), buf, owner);
     }
 }
+
+/* ---- strips: each visible polygon's own pixels ---- */
+
+#define MAXR 16                          /* spans a row (more: the polygons instead) */
+
+static int put_strips(const Entry *e, int view_h, const uint16_t *owner, uint8_t *out, size_t cap, size_t *len,
+                      int *strips)
+{
+    static uint8_t xl[MAXR][192], xr[MAXR][192];
+    unsigned id = (unsigned)e->id + 1;
+    int y1 = e->y1 < view_h ? e->y1 : view_h - 1;
+    int prev = 0, start = 0, rows = 0;
+    for (int y = e->y0; y <= y1 + 1; y++) {
+        int n = 0;
+        uint8_t l[MAXR], r[MAXR];
+        if (y <= y1) {                   /* this row's spans of its own pixels */
+            const uint16_t *o = owner + y * 256;
+            int x = e->x0;
+            while (x <= e->x1) {
+                if (o[x] != id) {
+                    x++;
+                    continue;
+                }
+                int x0 = x;
+                while (x <= e->x1 && o[x] == id)
+                    x++;
+                if (n == MAXR)
+                    return -1;
+                l[n] = (uint8_t)x0;
+                r[n] = (uint8_t)(x - 1);
+                n++;
+            }
+        }
+        if (n != prev || rows == 255) {  /* the spans' count changes: the strips so far out */
+            for (int s = 0; s < prev; s++) {
+                if (*len + 4 + 2 * (size_t)rows > cap)
+                    return -1;
+                out[(*len)++] = LIST_STRIP;
+                out[(*len)++] = e->col;
+                out[(*len)++] = (uint8_t)start;
+                out[(*len)++] = (uint8_t)rows;
+                for (int k = 0; k < rows; k++) {
+                    out[(*len)++] = xl[s][k];
+                    out[(*len)++] = xr[s][k];
+                }
+                (*strips)++;
+            }
+            prev = n;
+            start = y;
+            rows = 0;
+        }
+        for (int s = 0; s < n; s++) {
+            xl[s][rows] = l[s];
+            xr[s][rows] = r[s];
+        }
+        if (n)
+            rows++;
+    }
+    return 0;
+}
+
+int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
+                  int *figs, int *strips)
+{
+    static uint8_t seen[MAX_ENTRIES];
+    owners(b, view_h, owner, seen);
+    size_t len = 0;
+    *figs = *strips = 0;
+    for (int k = 0; k < f->n; k++) {
+        const Entry *e = &f->e[k];
+        int r = 0;
+        if (e->kind == E_FIG) {
+            if (fig_hidden(e, b, view_h, owner))
+                continue;
+            r = put_fig(e, out, cap, &len);
+            (*figs)++;
+        } else if (seen[e->id]) {
+            r = put_strips(e, view_h, owner, out, cap, &len, strips);
+        }
+        if (r)
+            return r;
+    }
+    return finish(f, out, cap, len);
+}

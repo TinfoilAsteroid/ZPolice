@@ -1,10 +1,11 @@
-/* ./piaccel [--read-hz 3000000] [--write-hz 6000000] [--hz N] [--bus 0] [--device 0] [--quiet] [--no-cull] [--fill]
+/* ./piaccel [--read-hz 4000000] [--write-hz 11000000] [--hz N] [--bus 0] [--device 0] [--quiet] [--no-cull] [--fill]
  *           [--grey-roofs] [--z80-trig]
  *     On the Pi: waits for Z-Police (a PI_ACCEL build) to start, marks itself present in the mailbox and does each
  *     frame's maths and occlusion: the list the Z80 draws has only the polygons that show and the figures not
- *     wholly hidden.  --read-hz, --write-hz: the SPI clock reading from the Next and writing to it (3 and 6 MHz
+ *     wholly hidden.  --read-hz, --write-hz: the SPI clock reading from the Next and writing to it (4 and 11 MHz
  *     by default: what a real Next managed reliably; writes go faster), --hz both; the Pi gives the nearest it
- *     can at or below each; --no-cull: the whole list (as python3 -m piaccel); --fill: the Pi
+ *     can at or below each; --no-strips: the visible polygons whole, not as strips of their own pixels; --no-cull: the whole list
+ *     (as python3 -m piaccel); --fill: the Pi
  *     draws the whole view itself and sends it in one pass (32K a frame: a fast link only); --grey-roofs (with
  *     --fill): the roofs grey, to show it's the Pi drawing; --z80-trig: the Z80's sines and cosines and whole
  *     world units (the picture the Z80's own, for the tests) rather than the Pi's own from the fractional heading
@@ -22,7 +23,7 @@
 
 #include "piaccel.h"
 
-static int quiet, piped, fill, no_cull, grey_roofs, z80_trig;
+static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips;
 
 static void log_line(const char *text)
 {
@@ -52,7 +53,10 @@ static int run_pipe(void)
     a.fill = fill;
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
+    a.true_roofs = true_roofs;
     a.own_trig = !z80_trig;
+    a.strips = !no_strips;
+    a.quiet = quiet;
     char line[64];
     while (fgets(line, sizeof line, stdin)) {
         if (line[0] == 'Q')
@@ -71,7 +75,7 @@ static int run_pipe(void)
 
 int main(int argc, char **argv)
 {
-    long read_hz = 3000000, write_hz = 6000000;     /* (what a real Next managed reliably, 2026-12) */
+    long read_hz = 4000000, write_hz = 11000000;    /* (what a real Next managed reliably, 2026-12) */
     int bus = 0, device = 0;
     for (int k = 1; k < argc; k++) {
         if (!strcmp(argv[k], "--hz") && k + 1 < argc)
@@ -94,14 +98,16 @@ int main(int argc, char **argv)
             fill = 0;                    /* (the default now) */
         else if (!strcmp(argv[k], "--no-cull"))
             no_cull = 1;
+        else if (!strcmp(argv[k], "--no-strips"))
+            no_strips = 1;
         else if (!strcmp(argv[k], "--grey-roofs"))
             grey_roofs = 1;
         else if (!strcmp(argv[k], "--true-roofs"))
-            grey_roofs = 0;
+            true_roofs = 1;
         else if (!strcmp(argv[k], "--z80-trig"))
             z80_trig = 1;
         else {
-            fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--fill] [--grey-roofs] "
+            fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--no-strips] [--fill] [--grey-roofs] "
                     "[--z80-trig] "
                     "[--pipe]\n", argv[0]);
             return 2;
@@ -145,7 +151,10 @@ int main(int argc, char **argv)
     a.fill = fill;
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
+    a.true_roofs = true_roofs;
     a.own_trig = !z80_trig;
+    a.strips = !no_strips;
+    a.quiet = quiet;
     PollResult last = P_LINK;
     for (;;) {
         PollResult r = accel_poll(&a);
@@ -153,12 +162,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "the SPI link failed\n");
             return 1;
         }
-        if (r != last && (r == P_NO_GAME || r == P_ATTACHED) && !quiet) {
+        if (r != last && (r == P_NO_GAME || r == P_ATTACHED) && !a.quiet) {
             printf("%s\n", poll_name(r));
             fflush(stdout);
         }
         last = r;
-        if (r == P_DONE && a.frames % 50 == 0 && !quiet) {
+        if (r == P_DONE && a.frames % 50 == 0 && !a.quiet) {
             printf("%lu frames; the last %.1f ms from the camera to the list: the buildings %.1f, sending the "
                    "view %.1f, the figures and the list %.1f; %d polygons, %d figure cells and %d polygons for the "
                    "Z80; the map read %lu times; %lu errors\n", a.frames, a.last_ms, a.t_maths, a.t_send,

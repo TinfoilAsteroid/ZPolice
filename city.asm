@@ -1342,6 +1342,9 @@ fill_poly:
         dec (hl)
         jr nz,.ed
 
+; (pi_draw_list: a strip from the Pi, its rows' spans put in TA and TB, rows
+; fy0 to fy1, its colour in face_col, filled from here)
+fill_from_tables:
         ld a,(face_col)                 ; shaded colour of this face
         ld (l2_cls_byte),a              ; DMA source byte for long spans
     IFDEF REAL_HARDWARE

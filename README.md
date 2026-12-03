@@ -694,12 +694,16 @@ in flight wipes out the wave at once:
   (salvage, then the load-out screen).
 
 **Key 9** picks a level (`debug_level_select`, zpolice.asm): LEVEL SELECT
-nn over the view, white on black like PAUSED, with "Q/A: LEVEL  SPACE: GO
-9: BACK" under it. Nothing moves meanwhile.
+nn over the view, white on black like PAUSED, with "ARROWS: SET  SPACE: GO
+9: BACK" under it. Nothing moves meanwhile. In a PI_ACCEL build four more
+lines set the Pi's settings (`pi_cfg_*`, piaccel.asm), sent to the Pi at the
+next level's start: PI FILL ON / OFF, PI QUIET ON / OFF, PI READ nn MHZ and
+PI WRITE nn MHZ (1 to 28, the 8.8 values' whole MHz).
 * It starts at the next level (50 on level 50).
-* **Q** goes up, **A** down, from 1 to 50 (`LEVEL_LAST`). These keys are
-  fixed. Held, they repeat after 20 frames (`DLS_REPEAT`), one level every
-  3 (`DLS_RATE`).
+* **Cursor up / down** choose a line (yellow); **cursor left / right**
+  change it: a number down / up (the level from 1 to 50, `LEVEL_LAST`; a
+  clock by 1 MHz), a toggle off / on. Left and right held repeat after 20
+  frames (`DLS_REPEAT`), then every 3 (`DLS_RATE`).
 * **SPACE** goes to that level: the load-out screen, then the level from
   its first wave (`resume_wave` 1). The level being played is left without
   a level complete screen: no salvage, no rearming.
@@ -3638,7 +3642,7 @@ by playing doesn't change the results.
 | `test_timing.py` | `dt` (0..`DT_MAX`, right across the roll-over), `fs` and its inverse, `fsteps` adding up to `ASSUMED_FPS` a second, `game_now`, `clock_reset` after a pause; the machine gun's rate the same at 2 and 7 ticks a frame |
 | `test_zombie_moves.py` | decisions one record a frame (`zdec_i` round after 47); walking at a building between decisions it never comes within `ZMARGIN` of it and turns 90 degrees, left and right both happening; a base tile ahead: it goes for it; road ahead: it walks on |
 | `test_lich.py` | a lich only in the last wave of a city's last level, 25 hit points and 150 frames a shot in city 1, 30 and 145 in city 2, 65 and 110 in city 9; it walks at 4 times a zombie's speed; it fires within 200 m and not beyond; its aim leads a crossing VTOL, with variance; a fireball flies 14 frames (200 m) and bursts in the air; it hits the VTOL for 10; its burst hurts a human, the VTOL and the base and no monster; 16-bit hit points, and a round at 3 m hits its head |
-| `test_debug_keys.py` | debug key 0 kills the wave's monsters, leaving the humans as they were, so it moves on a wave, and on the last wave completes the level; key 9's level select (Q / A step, stopping at 1 and 50 and repeating when held; SPACE starts the level shown at wave 1; 9 goes back to the game as it was); key 0 wave by wave to LEVEL n COMPLETE; key 8 from level 10 brings level 50's last wave, the devil's |
+| `test_debug_keys.py` | debug key 0 kills the wave's monsters, leaving the humans as they were, so it moves on a wave, and on the last wave completes the level; key 9's level select (cursor left / right step, stopping at 1 and 50 and repeating when held; SPACE starts the level shown at wave 1; 9 goes back to the game as it was); key 0 wave by wave to LEVEL n COMPLETE; key 8 from level 10 brings level 50's last wave, the devil's |
 | `test_clusters.py` | levels 2 and 4 have 40 zombies, the rest of them within 2 tiles of their 4 parents, on streets; the parents are spread out; on level 1 the zombies aren't clustered; every 3rd level has 4 clusters on its middle wave and no other, and on level 12 only wave 2 spawns clustered |
 | `test_hud.py` | a weapon slot in use shows its number, ammo down its bar (INF, 012, 137, 000 in red) and letter; an unused one none of them; the selected one's number and letter are yellow, with lines above and below; the digits' ink is black; the frame's sprites are shown, the top edge stretched |
 | `test_gameover.py` | GAME OVER stays up, with its prompt, past the old 10 seconds; a SPACE already held doesn't end it; a new press goes to the main menu; after the last level, CONGRATULATIONS as a 320x256 screen in the large font, waiting for SPACE, then the main menu (no GAME OVER) |

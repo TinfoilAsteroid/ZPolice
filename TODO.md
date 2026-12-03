@@ -167,11 +167,18 @@ edges a pixel out).
   it waits.
 - [ ] On hardware: the log's split (buildings, figures and list) and the
   frame rate, against the Z80 alone; then decide on the next two:
-- [ ] Clip partly hidden polygons to what shows (spans, or smaller convex
-  pieces): less overdraw for the Z80. Measure the overdraw left first.
+- [x] (2026-12-03) Partly hidden polygons clipped to what shows: strips of
+  each polygon's own pixels, filled from TA / TB (no edges, no overdraw);
+  the street dots from the Pi. The Next's frame 28.9 -> 20.1 ms in the
+  emulator.
 - [ ] The Pi projecting the figures, rounds and explosions (screen place,
-  scale, frame): the Z80 only blits them (DMA+).
+  scale, frame): profiled at about 1 ms of the Next's 20 ms frame, so left
+  unless the hardware's log shows otherwise.
 - [ ] With --fill, send only what changed.
+- [x] (2026-12-03) The Pi's settings on the Next (pi_cfg_up / _down MHz 8.8,
+  4.0 and 11.0 (found on a real Next); _quiet; _fill), sent at each
+  level's start.
+- [ ] A menu (or the options screen) for the Pi's settings.
 - [x] (2026-11-26) The C version, `pi/c` (`make`, `./piaccel`): its lists
   byte for byte the Python's (tests/test_piaccel.py, `--no-fill
   --z80-trig`).

@@ -129,6 +129,7 @@ class Pi:
         self.accel = PiC(slave, log=self.logged, args=args) if c else PiAccel(PiDebug(slave), log=self.logged)
         self.py = PiAccel(PiDebug(nexsim.PiDebugSlave(cpu))) if c and "--no-cull" in args else None
         self.same = 0
+        self.list_lens = []             # each frame's list, bytes
         self.answer = True
         self.log = []
         self.seen = []
@@ -141,6 +142,9 @@ class Pi:
                 self.next_t = cpu.t + POLL_T
                 if self.answer:
                     self.seen.append(self.accel.poll())
+                    if self.seen[-1] == "done":
+                        page = cpu.page(mb.MAILBOX_PAGE)
+                        self.list_lens.append(page[mb.LIST_LEN] | page[mb.LIST_LEN + 1] << 8)
                     if self.py and self.seen[-1] == "done":
                         self.compare()
         cpu.stepi = stepi
@@ -177,12 +181,26 @@ def ref():
         return pickle.load(f)
 
 
+def set_cfg(cpu, **cfg):
+    """The Next's settings for the Pi (piaccel.asm pi_cfg_*: up, down (MHz 8.8), quiet, fill), before the level
+    starts (pi_level sends them)"""
+    sym = zp.sym
+    page = cpu.page(sym["PAGE_MAIN"])
+    for name, v in cfg.items():
+        a = sym["pi_cfg_" + name] - sym["MAIN_ADDR"]
+        page[a] = v & 255
+        if name in ("up", "down"):
+            page[a + 1] = v >> 8
+
+
 def views(attach, after_start=None, c=False, args=()):
     """the render test's views on the PI_ACCEL build: (pictures, T-states, the Pi or None, draw_city calls a view,
     the frames the Pi did: pi_frames)"""
     sym = zp.sym
     with zp.SD() as sd:
         cpu = zp.machine(sd)
+        if "--fill" in args:
+            set_cfg(cpu, fill=1)        # (the Next says who draws: --fill alone is overridden)
         pi = Pi(cpu, c, args) if attach else None
         calls = [0]
         zp.start_game(cpu)
@@ -236,7 +254,10 @@ def test_mailbox_layout_matches():
                  "PIMB_SKY": mb.SKY, "PIMB_GROUND": mb.GROUND, "PIMB_DOT": mb.DOT, "PIMB_DOT_R": mb.DOT_R,
                  "PIMB_FIG_PAGE": mb.FIG_PAGE, "PIMB_ZOMBIES_AT": mb.ZOMBIES_AT, "PIMB_HUMANS_AT": mb.HUMANS_AT,
                  "PIMB_NMON": mb.NMON, "PIMB_ZREC": mb.ZREC, "PIMB_HUMAN_MAX": mb.HUMAN_MAX, "PIMB_HREC": mb.HREC,
-                 "PI_FILL_MARK": mb.FILL_MARK, "PIMB_MAP_VER": mb.MAP_VER, "PIMB_FIGS_SEQ": mb.FIGS_SEQ,
+                 "PI_FILL_MARK": mb.FILL_MARK, "PI_DOTS_MARK": mb.DOTS_MARK, "PI_LIST_STRIP": mb.LIST_STRIP,
+                 "PI_LIST_DOTS": mb.LIST_DOTS, "PIMB_CFG_SEQ": mb.CFG_SEQ, "PIMB_CFG_UP": mb.CFG_UP,
+                 "PIMB_CFG_DOWN": mb.CFG_DOWN, "PIMB_CFG_QUIET": mb.CFG_QUIET, "PIMB_CFG_FILL": mb.CFG_FILL,
+                 "PIMB_MODE": mb.MODE, "PIMB_MAP_VER": mb.MAP_VER, "PIMB_FIGS_SEQ": mb.FIGS_SEQ,
                  "PIMB_LIST_LEN": mb.LIST_LEN, "PIMB_STATS": mb.STATS, "PIMB_LIST": mb.LIST, "PIMB_SIZE": mb.SIZE,
                  "PI_VERSION": mb.VERSION, "PI_CMD_DRAW": mb.CMD_DRAW, "PI_CMD_WAIT": mb.CMD_WAIT,
                  "PI_ST_READY": mb.ST_READY, "PI_ST_BUSY": mb.ST_BUSY, "PI_ST_DONE": mb.ST_DONE,
@@ -252,7 +273,7 @@ def test_mailbox_layout_matches():
         want = {"map_page": s["PAGE_OCC1"], "map_at": s["city_map"] - s["TABLES_ADDR"],
                 "col_at": s["city_col"] - s["TABLES_ADDR"], "grid": s["GRID"], "view_h": s["VIEW_H"],
                 "view_cy": s["VIEW_CY"], "near": s["NEAR"], "void": s["VOID_CODE"], "flags": mb.FLAG_WALL,
-                "command": mb.CMD_WAIT, "grey": s["MAP_GHOST_MID"]}
+                "command": mb.CMD_WAIT, "grey": s["MAP_GHOST_DARK"]}
         bad = [f"{k} {getattr(h, k)} != {v}" for k, v in want.items() if getattr(h, k) != v]
         zp.check(not bad, "the assembled header: " + ", ".join(bad))
         nex = open(NEX, "rb").read()
@@ -339,6 +360,7 @@ def test_c_bad_mailbox():
     page[mb.VERSION_AT] = mb.VERSION
     page[mb.COMMAND], page[mb.STATUS], page[mb.FRAME_SEQ], page[mb.FIGS_SEQ] = mb.CMD_DRAW, mb.ST_READY, 7, 7
     page[mb.GRID], page[mb.VIEW_H], page[mb.NEAR], page[mb.VIEW_R] = 64, 128, 16, 200
+    page[mb.MODE] = mb.PRESENT_MARK            # (posted under the mark a --no-cull Pi gives)
     log = []
     a = PiC(nexsim.PiDebugSlave(cpu), log=log.append, args=["--no-cull"])
     try:
@@ -421,25 +443,30 @@ def c_views(args):
 
 
 def test_c_culls():
-    """pi/c's default, the maths and the occlusion (the Z80 trig, to compare): the Z80 draws the view from a list
-    of only the polygons that show and the figures not wholly hidden; each picture exactly the one the Z80 makes
-    from the Python's whole list, with fewer fill_poly calls"""
+    """pi/c's default, the maths and the occlusion (the Z80 trig, to compare): the Z80 draws the view from a list of
+    only what shows: the street dots (where the Pi puts them: a pixel off the Z80's at most), then each visible
+    polygon as strips of its own pixels (filled from TA / TB, no edges walked, nothing twice) and the figures not
+    wholly hidden; each picture the one the Z80 makes from the Python's whole list but for the dots, its frame time
+    down. With --no-strips the visible polygons whole, the same pictures."""
     if not have_sjasm():
         return
     if not build_c():
         zp.note("no gcc: skipped")
         return
     py_pics, py_times, py_pi, _, _ = py_views()
-    pics, times, pi = c_views(["--z80-trig"])
-    n = 256 * 128
-    for i, (p, q) in enumerate(zip(pics, py_pics)):
-        diff = sum(p[k] != q[k] for k in range(n))
-        zp.note(f"view {i}: fill_poly {py_pi.fills[i]} -> {pi.fills[i]} calls; frame {py_times[i]:,} -> "
-                f"{times[i]:,} T; {diff} pixels differ")
-        zp.check(diff == 0, f"view {i}: {diff} pixels differ from the whole list's picture")
-    zp.note(f"Z80 frame time, all views: {sum(py_times):,} -> {sum(times):,} T "
-            f"({100 * (sum(times) - sum(py_times)) / sum(py_times):+.1f}%, the Pi's time not counted)")
-    zp.check(sum(pi.fills) < sum(py_pi.fills), f"no polygon culled ({sum(pi.fills)} of {sum(py_pi.fills)})")
+    dot = zp.sym["DOT_COL"]
+    for args in (["--z80-trig", "--no-strips"], ["--z80-trig"]):
+        pics, times, pi = c_views(args)
+        n = 256 * 128
+        for i, (p, q) in enumerate(zip(pics, py_pics)):
+            diff = [k for k in range(n) if p[k] != q[k]]
+            bad = [k for k in diff if p[k] != dot and q[k] != dot]
+            zp.check(not bad, f"{args} view {i}: {len(bad)} pixels differ, not dots, e.g. {bad[:3]}")
+            zp.check(len(diff) <= 64, f"{args} view {i}: {len(diff)} dot pixels differ")
+        zp.note(f"{args}: Z80 frame time, all views: {sum(py_times):,} -> {sum(times):,} T "
+                f"({100 * (sum(times) - sum(py_times)) / sum(py_times):+.1f}%); fill_poly calls "
+                f"{sum(py_pi.fills)} -> {sum(pi.fills)}; the list {min(pi.list_lens)} to {max(pi.list_lens)} bytes")
+        zp.check(sum(times) < sum(py_times), f"{args}: no faster")
 
 
 def test_c_draws_the_view():
@@ -454,7 +481,7 @@ def test_c_draws_the_view():
         return
     ref_pics, ref_times = ref()
     py_pics, _, py_pi, _, _ = py_views()
-    pics, times, pi = c_views(["--fill", "--z80-trig"])
+    pics, times, pi = c_views(["--fill", "--z80-trig", "--true-roofs"])
     worst, worst_off = compare_views(pics, ref_pics, "Z80 trig")
     for i in range(len(tr.VIEWS)):
         zp.note(f"view {i}: fill_poly {py_pi.fills[i]} -> {pi.fills[i]} calls; frame {ref_times[i]:,} -> "
@@ -490,9 +517,9 @@ def test_c_grey_roofs():
     if not build_c():
         zp.note("no gcc: skipped")
         return
-    true_pics, _, _ = c_views(["--fill", "--z80-trig"])
-    pics, _, pi = c_views(["--fill", "--grey-roofs", "--z80-trig"])
-    grey = zp.sym["MAP_GHOST_MID"]
+    true_pics, _, _ = c_views(["--fill", "--z80-trig", "--true-roofs"])
+    pics, _, pi = c_views(["--fill", "--z80-trig"])          # (filling: the roofs grey, as the game has it)
+    grey = zp.sym["MAP_GHOST_DARK"]
     total = 0
     for i, (p, q) in enumerate(zip(pics, true_pics)):
         diff = [k for k in range(256 * 128) if p[k] != q[k]]
@@ -568,6 +595,7 @@ def test_c_timeout():
         main = lambda cpu, name: cpu.page(sym["PAGE_MAIN"])[sym[name] - sym["MAIN_ADDR"]]   # noqa: E731
         with zp.SD() as sd:
             cpu = zp.machine(sd)
+            set_cfg(cpu, fill=1)
             pi = Pi(cpu, c=True, args=["--fill"])
             try:
                 zp.start_game(cpu)
@@ -761,11 +789,82 @@ def test_c_map_copy():
     py_pics = with_build(NEX, SYM, lambda: go(False, True))[0]
     pics, _, pi, _, _ = with_build(NEX, SYM, lambda: go(True, True))
     zp.check(not pi.log and pi.accel.errors == 0, f"errors: {pi.log}")
-    bad = [i for i, (p, q) in enumerate(zip(pics, py_pics)) if p != q]
-    zp.check(not bad, f"views {bad} aren't the Python's after the map changed")
+    dot = sym["DOT_COL"]
+    bad = [i for i, (p, q) in enumerate(zip(pics, py_pics))
+           if any(a != b and a != dot and b != dot for a, b in zip(p, q))]
+    zp.check(not bad, f"views {bad} aren't the Python's (but for the dots) after the map changed")
     stale = with_build(NEX, SYM, lambda: go(True, False))[0]
     zp.check(stale[0] != py_pics[0], "the map copy was read again with no change counted (or the building "
              "isn't in view 0)")
+
+
+def test_c_settings():
+    """The Next's settings, taken up by the Pi at the level's start: the SPI clocks (2.5 and 3.0 MHz here), quiet
+    off (it logs them), and the Pi drawing the view (its mark F: the Next neither clears nor dots)"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+
+    def go():
+        sym = zp.sym
+        with zp.SD() as sd:
+            cpu = zp.machine(sd)
+            set_cfg(cpu, up=0x0280, down=0x0300, quiet=0, fill=1)
+            pi = Pi(cpu, c=True)
+            try:
+                zp.start_game(cpu)
+                flips(cpu, 3)
+                page = cpu.page(mb.MAILBOX_PAGE)
+                zp.check(page[mb.PRESENT] == mb.FILL_MARK, f"the mark {chr(page[mb.PRESENT])!r}, not F")
+                said = [m for m in pi.log if m.startswith("settings")]
+                zp.check(said and "reading at 2.50 MHz, writing at 3.00 MHz" in said[0] and "drawing the view"
+                         in said[0], f"the settings logged: {said}")
+                main = cpu.page(sym["PAGE_MAIN"])
+                zp.check(main[sym["pi_skip"] - sym["MAIN_ADDR"]] or pi.accel.frames, "the Pi isn't drawing")
+            finally:
+                pi.accel.close()
+    with_build(NEX, SYM, go)
+
+
+def test_settings_menu():
+    """The debug level select (key 9) on the PI_ACCEL build: cursor down to each of the Pi's settings, left / right
+    to change it (fill on, quiet off, reading 4 -> 6 MHz, writing 11 -> 10 MHz), the chosen line yellow; SPACE: the
+    level starts and pi_level sends them to the mailbox"""
+    if not have_sjasm():
+        return
+
+    def go():
+        sym = zp.sym
+        sys.path.insert(0, os.path.dirname(__file__))
+        import test_debug_keys as dk
+        with zp.SD() as sd:
+            cpu = zp.machine(sd)
+            zp.start_game(cpu)
+            zp.frames(cpu, 2)
+            main = cpu.page(sym["PAGE_MAIN"])
+
+            def var(name, n=1):
+                a = sym[name] - sym["MAIN_ADDR"]
+                return main[a] | (main[a + 1] << 8 if n == 2 else 0)
+            cpu.keys = {"9"}
+            zp.run_until(cpu, lambda: dk.in_select(cpu), "the level select")
+            dk.scans(cpu, "", 1)
+            for keys in (("DOWN", "RIGHT"), ("DOWN", "LEFT"), ("DOWN", "RIGHT", "RIGHT"), ("DOWN", "LEFT")):
+                for k in keys:
+                    dk.tap(cpu, k)
+            zp.check(var("dls_item") == 4, f"the line chosen: {var('dls_item')}, not 4")
+            attr = cpu.rd(sym["ULA_ATTR"] + (sym["DLS_ROW"] + 4) * 32 + sym["DLS_COL"] + 2)
+            zp.check(attr == sym["DLS_SEL_ATTR"], f"the chosen line's colour {attr:02X}")
+            got = (var("pi_cfg_fill"), var("pi_cfg_quiet"), var("pi_cfg_up", 2), var("pi_cfg_down", 2))
+            zp.check(got == (1, 0, 0x0600, 0x0A00), f"the settings {got}")
+            dk.start_level(cpu)
+            page = cpu.page(mb.MAILBOX_PAGE)
+            sent = (page[mb.CFG_FILL], page[mb.CFG_QUIET], page[mb.CFG_UP] | page[mb.CFG_UP + 1] << 8,
+                    page[mb.CFG_DOWN] | page[mb.CFG_DOWN + 1] << 8)
+            zp.check(sent == got, f"the mailbox's settings {sent}, not {got}")
+    with_build(NEX, SYM, go)
 
 
 def test_deploy():

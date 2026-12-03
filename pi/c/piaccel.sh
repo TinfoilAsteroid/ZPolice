@@ -111,6 +111,12 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define MB_LIST_LEN 52
 #define MB_STATS 54
 #define MB_HTAB 64
+#define MB_CFG_SEQ 137                   /* the Next's settings for the Pi, sent at each level's start */
+#define MB_CFG_UP 138                    /* DW MHz 8.8: the clock reading the Next */
+#define MB_CFG_DOWN 140                  /* DW: writing to it */
+#define MB_CFG_QUIET 142
+#define MB_CFG_FILL 143
+#define MB_MODE 144                      /* the Present mark the Z80 posted this frame under */
 #define MB_FIG_PAGE 128
 #define MB_ZOMBIES_AT 129
 #define MB_HUMANS_AT 131
@@ -129,9 +135,12 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define ST_ERROR 3
 #define PRESENT_MARK 'P'                 /* present, the maths only (the Z80 fills: --no-fill) */
 #define FILL_MARK 'F'                    /* present, and drawing the whole view */
+#define DOTS_MARK 'S'                    /* present, its list with the dots and strips (the default) */
 #define FLAG_WALL 1
 #define LIST_END 0
 #define LIST_FIG 0x80
+#define LIST_STRIP 0x82                  /* colour, first row, rows, then each row's left and right x */
+#define LIST_DOTS 0x83                   /* how many (1-255), then x, row each */
 #define ERR_INTERNAL 1
 #define ERR_BAD_MAILBOX 2
 #define ERR_LIST_FULL 3
@@ -209,8 +218,10 @@ void city_frame(const View *v, const City *c, Frame *f);
  * into out, each figure after its cell's building */
 void city_figs(const View *v, const City *c, const uint8_t *marks, Frame *figs);
 void merge_figs(const Frame *b, const Frame *figs, Frame *out);
-/* The street dots (draw_dots: each grid corner whose four cells are open, in view) into buf, colour col */
+/* The street dots (draw_dots: each grid corner whose four cells are open, in view) into buf, colour col;
+ * city_dots_list: their (x, y) into pts (at most max), how many */
 void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf);
+int city_dots_list(const View *v, const City *c, int dot_r, uint8_t (*pts)[2], int max);
 
 /* ---- fill.c ---- */
 /* The whole list, as the Z80 reads it (city.py's encode): length, or -1 too long, -2 a polygon of more than
@@ -229,6 +240,11 @@ int encode_figs(const Frame *f, const Frame *b, int view_h, int grey, const uint
  * buildings and the figures; b: the buildings alone, as filled (owner[] counts by their ids) */
 int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
                    int *figs, int *polys);
+/* As encode_visible, but each visible polygon as strips of only its own pixels (LIST_STRIP: rows of one span
+ * each, from owner[]): the Z80 fills nothing twice and walks no edges.  -1 if it doesn't fit (then the polygons
+ * instead) */
+int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
+                  int *figs, int *strips);
 
 /* ---- accel.c ---- */
 /* P_WAITING: a frame worked out, waiting for the view to be ready to draw into; P_LINK: the transport failed */
@@ -238,11 +254,15 @@ typedef struct {
     PiDebug *d;
     int fill;                            /* 1: draw the whole view into Layer 2 (--fill); 0: the list */
     int cull;                            /* 1: the list without what's hidden (the default; --no-cull: all) */
+    int strips;                          /* 1: the visible polygons as strips of their own pixels (the default) */
     int grey_roofs;                      /* 1: the roofs grey (proof the Pi draws them) */
+    int true_roofs;                      /* 1: never grey (--true-roofs: the tests' pictures) */
     int own_trig;                        /* 1: the Pi's own sines, cosines and the camera's fraction */
     int have_seq, last_seq;
     int pending, pend_seq;               /* the buildings worked out, waiting for the figures (FigsSeq) */
     int have_map, map_ver;               /* the map copied (whole, at map_ver) */
+    int have_cfg, cfg_seq;               /* the Next's settings taken up (at cfg_seq) */
+    int quiet;                           /* 1: no log of the frame times */
     unsigned long map_reads;             /* times the whole map was read */
     double t0;
     unsigned long frames, errors, pixels_bytes;
@@ -260,13 +280,14 @@ const char *poll_name(PollResult r);
 #endif
 ZP_END_OF_FILE
 cat > "$D/main.c" <<'ZP_END_OF_FILE'
-/* ./piaccel [--read-hz 3000000] [--write-hz 6000000] [--hz N] [--bus 0] [--device 0] [--quiet] [--no-cull] [--fill]
+/* ./piaccel [--read-hz 4000000] [--write-hz 11000000] [--hz N] [--bus 0] [--device 0] [--quiet] [--no-cull] [--fill]
  *           [--grey-roofs] [--z80-trig]
  *     On the Pi: waits for Z-Police (a PI_ACCEL build) to start, marks itself present in the mailbox and does each
  *     frame's maths and occlusion: the list the Z80 draws has only the polygons that show and the figures not
- *     wholly hidden.  --read-hz, --write-hz: the SPI clock reading from the Next and writing to it (3 and 6 MHz
+ *     wholly hidden.  --read-hz, --write-hz: the SPI clock reading from the Next and writing to it (4 and 11 MHz
  *     by default: what a real Next managed reliably; writes go faster), --hz both; the Pi gives the nearest it
- *     can at or below each; --no-cull: the whole list (as python3 -m piaccel); --fill: the Pi
+ *     can at or below each; --no-strips: the visible polygons whole, not as strips of their own pixels; --no-cull: the whole list
+ *     (as python3 -m piaccel); --fill: the Pi
  *     draws the whole view itself and sends it in one pass (32K a frame: a fast link only); --grey-roofs (with
  *     --fill): the roofs grey, to show it's the Pi drawing; --z80-trig: the Z80's sines and cosines and whole
  *     world units (the picture the Z80's own, for the tests) rather than the Pi's own from the fractional heading
@@ -284,7 +305,7 @@ cat > "$D/main.c" <<'ZP_END_OF_FILE'
 
 #include "piaccel.h"
 
-static int quiet, piped, fill, no_cull, grey_roofs, z80_trig;
+static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips;
 
 static void log_line(const char *text)
 {
@@ -314,7 +335,10 @@ static int run_pipe(void)
     a.fill = fill;
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
+    a.true_roofs = true_roofs;
     a.own_trig = !z80_trig;
+    a.strips = !no_strips;
+    a.quiet = quiet;
     char line[64];
     while (fgets(line, sizeof line, stdin)) {
         if (line[0] == 'Q')
@@ -333,7 +357,7 @@ static int run_pipe(void)
 
 int main(int argc, char **argv)
 {
-    long read_hz = 3000000, write_hz = 6000000;     /* (what a real Next managed reliably, 2026-12) */
+    long read_hz = 4000000, write_hz = 11000000;    /* (what a real Next managed reliably, 2026-12) */
     int bus = 0, device = 0;
     for (int k = 1; k < argc; k++) {
         if (!strcmp(argv[k], "--hz") && k + 1 < argc)
@@ -356,14 +380,16 @@ int main(int argc, char **argv)
             fill = 0;                    /* (the default now) */
         else if (!strcmp(argv[k], "--no-cull"))
             no_cull = 1;
+        else if (!strcmp(argv[k], "--no-strips"))
+            no_strips = 1;
         else if (!strcmp(argv[k], "--grey-roofs"))
             grey_roofs = 1;
         else if (!strcmp(argv[k], "--true-roofs"))
-            grey_roofs = 0;
+            true_roofs = 1;
         else if (!strcmp(argv[k], "--z80-trig"))
             z80_trig = 1;
         else {
-            fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--fill] [--grey-roofs] "
+            fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--no-strips] [--fill] [--grey-roofs] "
                     "[--z80-trig] "
                     "[--pipe]\n", argv[0]);
             return 2;
@@ -407,7 +433,10 @@ int main(int argc, char **argv)
     a.fill = fill;
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
+    a.true_roofs = true_roofs;
     a.own_trig = !z80_trig;
+    a.strips = !no_strips;
+    a.quiet = quiet;
     PollResult last = P_LINK;
     for (;;) {
         PollResult r = accel_poll(&a);
@@ -415,12 +444,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "the SPI link failed\n");
             return 1;
         }
-        if (r != last && (r == P_NO_GAME || r == P_ATTACHED) && !quiet) {
+        if (r != last && (r == P_NO_GAME || r == P_ATTACHED) && !a.quiet) {
             printf("%s\n", poll_name(r));
             fflush(stdout);
         }
         last = r;
-        if (r == P_DONE && a.frames % 50 == 0 && !quiet) {
+        if (r == P_DONE && a.frames % 50 == 0 && !a.quiet) {
             printf("%lu frames; the last %.1f ms from the camera to the list: the buildings %.1f, sending the "
                    "view %.1f, the figures and the list %.1f; %d polygons, %d figure cells and %d polygons for the "
                    "Z80; the map read %lu times; %lu errors\n", a.frames, a.last_ms, a.t_maths, a.t_send,
@@ -597,6 +626,7 @@ void accel_init(PiAccel *a, PiDebug *d, void (*log)(const char *))
     a->log = log;
     a->fill = 0;
     a->cull = 1;
+    a->strips = 1;
     a->grey_roofs = 0;
     a->own_trig = 1;
 }
@@ -854,10 +884,33 @@ static PollResult stage_b(PiAccel *a, const Header *h)
     merge_figs(&bframe, &fframe, &frame);
     if (frame.full)
         return finish_frame(a, seq, -1, 0);
-    int len = a->fill ? encode_figs(&frame, &bframe, h->view_h, a->grey_roofs ? h->grey : -1, owner, list,
-                                    sizeof list, &a->last_figs, &a->last_redo)
-                      : encode_visible(&frame, &bframe, h->view_h, owner, list, sizeof list, &a->last_figs,
-                                       &a->last_redo);
+    int len;
+    if (a->fill) {
+        len = encode_figs(&frame, &bframe, h->view_h, a->grey_roofs ? h->grey : -1, owner, list, sizeof list,
+                          &a->last_figs, &a->last_redo);
+    } else {                             /* the dots first (behind everything), then what shows */
+        static uint8_t pts[1024][2];
+        int nd = city_dots_list(&view, &city, h->dot_r, pts, 1024);
+        size_t d = 0;
+        for (int k = 0; k < nd; k += 255) {
+            int m = nd - k < 255 ? nd - k : 255;
+            list[d++] = LIST_DOTS;
+            list[d++] = (uint8_t)m;
+            for (int q = 0; q < m; q++) {
+                list[d++] = pts[k + q][0];
+                list[d++] = pts[k + q][1];
+            }
+        }
+        len = -1;
+        if (a->strips)
+            len = encode_strips(&frame, &bframe, h->view_h, owner, list + d, sizeof list - d, &a->last_figs,
+                                &a->last_redo);
+        if (len == -1)                   /* (too many strips for the mailbox: the polygons) */
+            len = encode_visible(&frame, &bframe, h->view_h, owner, list + d, sizeof list - d, &a->last_figs,
+                                 &a->last_redo);
+        if (len >= 0)
+            len += (int)d;
+    }
     if (len >= 0 && put_list(a, list, len))
         return P_LINK;
     a->t_figs = now_ms() - t1;
@@ -888,16 +941,38 @@ PollResult accel_poll(PiAccel *a)
     uint8_t raw[MB_HEADER];
     if (dbg_read_sram(a->d, MAILBOX, raw, MB_HEADER))
         return P_LINK;
+    int seq = raw[MB_FRAME_SEQ];
     if (memcmp(raw + MB_MAGIC_AT, "ZPPI", 4) != 0 || raw[MB_VERSION_AT] != MB_VERSION) {
-        a->have_seq = a->pending = a->have_map = 0;
+        a->have_seq = a->pending = a->have_map = a->have_cfg = 0;
         return P_NO_GAME;
     }
-    uint8_t mark = a->fill ? FILL_MARK : PRESENT_MARK;
+    if (!a->pending && (!a->have_cfg || raw[MB_CFG_SEQ] != a->cfg_seq)) {
+        /* the Next's settings (a new level): the SPI clocks, quiet, filling */
+        a->have_cfg = 1;
+        a->cfg_seq = raw[MB_CFG_SEQ];
+        unsigned up = raw[MB_CFG_UP] | raw[MB_CFG_UP + 1] << 8, down = raw[MB_CFG_DOWN] | raw[MB_CFG_DOWN + 1] << 8;
+        if (up >= 0x0020 && up <= 0x3200)                /* (0.125 to 50 MHz) */
+            a->d->read_hz = (uint32_t)(up * 1000000.0 / 256);
+        if (down >= 0x0020 && down <= 0x3200)
+            a->d->write_hz = (uint32_t)(down * 1000000.0 / 256);
+        a->quiet = raw[MB_CFG_QUIET] != 0;
+        a->grey_roofs = raw[MB_CFG_FILL] != 0 && !a->true_roofs;  /* (the Pi drawing: its roofs mid grey, to see
+                                                                   * it is; --true-roofs: not) */
+        int fill = raw[MB_CFG_FILL] != 0;
+        char msg[120];
+        snprintf(msg, sizeof msg, "settings: reading at %.2f MHz, writing at %.2f MHz, %s, %s",
+                 a->d->read_hz / 1e6, a->d->write_hz / 1e6, a->quiet ? "quiet" : "logging",
+                 fill ? "the Pi drawing the view" : "the Next drawing");
+        if (!a->quiet)
+            say(a, msg);
+        if (a->cull)                     /* (drawing changes hands: the mark below, frames by the old one let go) */
+            a->fill = fill;
+    }
+    uint8_t mark = a->fill ? FILL_MARK : a->cull ? DOTS_MARK : PRESENT_MARK;
     if (raw[MB_PRESENT] != mark) {       /* a new game (pi_init clears it at start-up) */
         a->have_seq = a->pending = a->have_map = 0;
         return put1(a, MB_PRESENT, mark) ? P_LINK : P_ATTACHED;
     }
-    int seq = raw[MB_FRAME_SEQ];
     if (a->pending) {
         if (raw[MB_COMMAND] != CMD_DRAW || seq != a->pend_seq)
             return finish_frame(a, a->pend_seq, -5, 0);  /* the game gave it up (GAME OVER, a time out) */
@@ -909,6 +984,8 @@ PollResult accel_poll(PiAccel *a)
     }
     if (raw[MB_STATUS] != ST_READY || raw[MB_COMMAND] != CMD_DRAW || (a->have_seq && seq == a->last_seq))
         return P_IDLE;
+    if (raw[MB_MODE] != mark)            /* posted under another mark (it changed since): the Next draws it, as */
+        return finish_frame(a, seq, -5, 0);  /* it chose by that mark */
     Header h;
     header_read(&h, raw);
     if (!a->cull && !a->fill) {
@@ -1345,9 +1422,9 @@ static int open_cell(const City *c, int i, int j)
     return code == 0 || code == c->v->vd;
 }
 
-void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf)
+int city_dots_list(const View *v, const City *c, int dot_r, uint8_t (*pts)[2], int max)
 {
-    int g = v->grid;
+    int g = v->grid, n = 0;
     for (int j = v->cz - dot_r; j <= v->cz + dot_r + 1; j++) {
         if (j < 0 || j > g)
             continue;
@@ -1364,11 +1441,19 @@ void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf)
             P3 p = camera_space(v, i * CELL, 0, j * CELL);
             if (outcode(v, p))
                 continue;
-            uint8_t xy[2];
-            project(v, p, 0, xy);
-            buf[xy[1] * 256 + xy[0]] = (uint8_t)col;
+            if (n < max)
+                project(v, p, 0, pts[n++]);
         }
     }
+    return n;
+}
+
+void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf)
+{
+    static uint8_t pts[4096][2];
+    int n = city_dots_list(v, c, dot_r, pts, 4096);
+    for (int k = 0; k < n; k++)
+        buf[pts[k][1] * 256 + pts[k][0]] = (uint8_t)col;
 }
 
 void city_figs(const View *v, const City *c, const uint8_t *marks, Frame *o)
@@ -1651,6 +1736,90 @@ void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *ow
             continue;
         fill_one(e, view_h, (grey >= 0 && e->roof) ? (uint8_t)grey : e->col, (uint16_t)(k + 1), buf, owner);
     }
+}
+
+/* ---- strips: each visible polygon's own pixels ---- */
+
+#define MAXR 16                          /* spans a row (more: the polygons instead) */
+
+static int put_strips(const Entry *e, int view_h, const uint16_t *owner, uint8_t *out, size_t cap, size_t *len,
+                      int *strips)
+{
+    static uint8_t xl[MAXR][192], xr[MAXR][192];
+    unsigned id = (unsigned)e->id + 1;
+    int y1 = e->y1 < view_h ? e->y1 : view_h - 1;
+    int prev = 0, start = 0, rows = 0;
+    for (int y = e->y0; y <= y1 + 1; y++) {
+        int n = 0;
+        uint8_t l[MAXR], r[MAXR];
+        if (y <= y1) {                   /* this row's spans of its own pixels */
+            const uint16_t *o = owner + y * 256;
+            int x = e->x0;
+            while (x <= e->x1) {
+                if (o[x] != id) {
+                    x++;
+                    continue;
+                }
+                int x0 = x;
+                while (x <= e->x1 && o[x] == id)
+                    x++;
+                if (n == MAXR)
+                    return -1;
+                l[n] = (uint8_t)x0;
+                r[n] = (uint8_t)(x - 1);
+                n++;
+            }
+        }
+        if (n != prev || rows == 255) {  /* the spans' count changes: the strips so far out */
+            for (int s = 0; s < prev; s++) {
+                if (*len + 4 + 2 * (size_t)rows > cap)
+                    return -1;
+                out[(*len)++] = LIST_STRIP;
+                out[(*len)++] = e->col;
+                out[(*len)++] = (uint8_t)start;
+                out[(*len)++] = (uint8_t)rows;
+                for (int k = 0; k < rows; k++) {
+                    out[(*len)++] = xl[s][k];
+                    out[(*len)++] = xr[s][k];
+                }
+                (*strips)++;
+            }
+            prev = n;
+            start = y;
+            rows = 0;
+        }
+        for (int s = 0; s < n; s++) {
+            xl[s][rows] = l[s];
+            xr[s][rows] = r[s];
+        }
+        if (n)
+            rows++;
+    }
+    return 0;
+}
+
+int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
+                  int *figs, int *strips)
+{
+    static uint8_t seen[MAX_ENTRIES];
+    owners(b, view_h, owner, seen);
+    size_t len = 0;
+    *figs = *strips = 0;
+    for (int k = 0; k < f->n; k++) {
+        const Entry *e = &f->e[k];
+        int r = 0;
+        if (e->kind == E_FIG) {
+            if (fig_hidden(e, b, view_h, owner))
+                continue;
+            r = put_fig(e, out, cap, &len);
+            (*figs)++;
+        } else if (seen[e->id]) {
+            r = put_strips(e, view_h, owner, out, cap, &len, strips);
+        }
+        if (r)
+            return r;
+    }
+    return finish(f, out, cap, len);
 }
 ZP_END_OF_FILE
 cat > "$D/spi.c" <<'ZP_END_OF_FILE'
