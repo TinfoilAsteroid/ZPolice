@@ -45,6 +45,8 @@ class PiAccel:
             return "attached"
         if h.status != mb.ST_READY or h.command != mb.CMD_DRAW or h.frame_seq == self.last_seq:
             return "idle"
+        if h.figs_seq != h.frame_seq:
+            return "idle"                               # (the figures still moving: the whole frame after)
         return self.do_frame(h)
 
     def do_frame(self, h):

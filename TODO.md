@@ -160,8 +160,18 @@ edges a pixel out).
   Pi); --fill kept. SPI 4 MHz by default.
 - [ ] On hardware: the default's frame time (the log's maths and the frame's
   ms) against the Z80 alone.
-- [ ] Faster at 4 MHz: read only the map cells in view (not whole rows),
-  the colours only when they change; with --fill, send only what changed.
+- [x] (2026-12-03) Two SPI clocks (--read-hz 3 MHz, --write-hz 6 MHz); the
+  map copied on the Pi, read again only when map_ver changes (MAP_CHANGED);
+  the frame in two stages: the buildings while the Next moves the figures
+  (pi_begin after setup_frame, pi_figs after the logic), the HUD drawn while
+  it waits.
+- [ ] On hardware: the log's split (buildings, figures and list) and the
+  frame rate, against the Z80 alone; then decide on the next two:
+- [ ] Clip partly hidden polygons to what shows (spans, or smaller convex
+  pieces): less overdraw for the Z80. Measure the overdraw left first.
+- [ ] The Pi projecting the figures, rounds and explosions (screen place,
+  scale, frame): the Z80 only blits them (DMA+).
+- [ ] With --fill, send only what changed.
 - [x] (2026-11-26) The C version, `pi/c` (`make`, `./piaccel`): its lists
   byte for byte the Python's (tests/test_piaccel.py, `--no-fill
   --z80-trig`).

@@ -1,8 +1,10 @@
-/* ./piaccel [--hz 4000000] [--bus 0] [--device 0] [--quiet] [--no-cull] [--fill] [--grey-roofs] [--z80-trig]
+/* ./piaccel [--read-hz 3000000] [--write-hz 6000000] [--hz N] [--bus 0] [--device 0] [--quiet] [--no-cull] [--fill]
+ *           [--grey-roofs] [--z80-trig]
  *     On the Pi: waits for Z-Police (a PI_ACCEL build) to start, marks itself present in the mailbox and does each
  *     frame's maths and occlusion: the list the Z80 draws has only the polygons that show and the figures not
- *     wholly hidden.  --hz: the SPI clock (4 MHz by default: the fastest found reliable on a real Next; the Pi
- *     gives the nearest it can at or below it); --no-cull: the whole list (as python3 -m piaccel); --fill: the Pi
+ *     wholly hidden.  --read-hz, --write-hz: the SPI clock reading from the Next and writing to it (3 and 6 MHz
+ *     by default: what a real Next managed reliably; writes go faster), --hz both; the Pi gives the nearest it
+ *     can at or below each; --no-cull: the whole list (as python3 -m piaccel); --fill: the Pi
  *     draws the whole view itself and sends it in one pass (32K a frame: a fast link only); --grey-roofs (with
  *     --fill): the roofs grey, to show it's the Pi drawing; --z80-trig: the Z80's sines and cosines and whole
  *     world units (the picture the Z80's own, for the tests) rather than the Pi's own from the fractional heading
@@ -44,7 +46,7 @@ static void pause_us(long us)
 
 static int run_pipe(void)
 {
-    PiDebug d = {pipe_open(), 0, 0};
+    PiDebug d = {pipe_open(), 0, 0, 0, 0};
     PiAccel a;
     accel_init(&a, &d, log_line);
     a.fill = fill;
@@ -69,11 +71,15 @@ static int run_pipe(void)
 
 int main(int argc, char **argv)
 {
-    long hz = 4000000;                   /* (the fastest found reliable on a real Next, 2026-12) */
+    long read_hz = 3000000, write_hz = 6000000;     /* (what a real Next managed reliably, 2026-12) */
     int bus = 0, device = 0;
     for (int k = 1; k < argc; k++) {
         if (!strcmp(argv[k], "--hz") && k + 1 < argc)
-            hz = atol(argv[++k]);
+            read_hz = write_hz = atol(argv[++k]);
+        else if (!strcmp(argv[k], "--read-hz") && k + 1 < argc)
+            read_hz = atol(argv[++k]);
+        else if (!strcmp(argv[k], "--write-hz") && k + 1 < argc)
+            write_hz = atol(argv[++k]);
         else if (!strcmp(argv[k], "--bus") && k + 1 < argc)
             bus = atoi(argv[++k]);
         else if (!strcmp(argv[k], "--device") && k + 1 < argc)
@@ -95,7 +101,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[k], "--z80-trig"))
             z80_trig = 1;
         else {
-            fprintf(stderr, "usage: %s [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--fill] [--grey-roofs] "
+            fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--fill] [--grey-roofs] "
                     "[--z80-trig] "
                     "[--pipe]\n", argv[0]);
             return 2;
@@ -104,10 +110,10 @@ int main(int argc, char **argv)
     if (piped)
         return run_pipe();
 
-    Transport *t = spi_open(bus, device, (uint32_t)hz);
+    Transport *t = spi_open(bus, device, (uint32_t)(read_hz > write_hz ? read_hz : write_hz));
     if (!t)
         return 1;
-    PiDebug d = {t, 0, 0};
+    PiDebug d = {t, 0, 0, (uint32_t)read_hz, (uint32_t)write_hz};
     /* The Next's side answers only once NextReg $A0 bit 1 is set (Z-Police's pi_init does it at start-up); until
      * then every byte comes back 0, so a version of 0 with no capabilities means "not on yet", not "no such core":
      * wait for it.  Capabilities, bit 7 to 0: hotkeys, CPU registers, BRAM, pause, SRAM, NextReg write, NextReg
@@ -153,9 +159,10 @@ int main(int argc, char **argv)
         }
         last = r;
         if (r == P_DONE && a.frames % 50 == 0 && !quiet) {
-            printf("%lu frames, last %.1f ms (maths %.1f, sending the view %.1f), %d polygons, %d figure "
-                   "cells and %d polygons for the Z80, %lu errors\n", a.frames, a.last_ms, a.t_maths,
-                   a.t_send, a.last_polys, a.last_figs, a.last_redo, a.errors);
+            printf("%lu frames; the last %.1f ms from the camera to the list: the buildings %.1f, sending the "
+                   "view %.1f, the figures and the list %.1f; %d polygons, %d figure cells and %d polygons for the "
+                   "Z80; the map read %lu times; %lu errors\n", a.frames, a.last_ms, a.t_maths, a.t_send,
+                   a.t_figs, a.last_polys, a.last_figs, a.last_redo, a.map_reads, a.errors);
             fflush(stdout);
         }
         if (r == P_IDLE)

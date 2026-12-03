@@ -150,8 +150,8 @@ From NextBASIC (`.p3 -c` runs a command in the Pi's login shell):
 .p3 -c /root/zpolice/piaccel --quiet > /ram/piaccel.log 2>&1 &
 ```
 
-By default it does the maths and works out what's hidden, and the Z80 draws only what shows. The SPI runs at
-4 MHz by default, the fastest found reliable (`--hz` to change it). `--fill` has it draw the whole view itself and
+By default it does the maths and works out what's hidden, and the Z80 draws only what shows. The SPI reads at
+3 MHz and writes at 6 MHz by default, what a real Next managed (`--read-hz`, `--write-hz`; `--hz` sets both). `--fill` has it draw the whole view itself and
 send it over (32K a frame: too slow at 4 MHz, about 8 fps; `--grey-roofs` with it shows its roofs grey);
 `--no-cull` sends the whole list; `--z80-trig` uses the Z80's sines and cosines instead of its own.
 

@@ -206,6 +206,7 @@ dv_frame:
         and CELL_FLAGS
         or RUBBLE_CODE
         ld (de),a
+        MAP_CHANGED
         xor a
         ld (iy+0),a
         ld (iy+1),a
@@ -896,6 +897,7 @@ dv_topple_h:                            ; (dt_h: its height)
         and CELL_FLAGS
         or RUBBLE_CODE
         ld (hl),a
+        MAP_CHANGED
         jr .parts
 .got:   ld (iy+0),l
         ld (iy+1),h
@@ -903,6 +905,7 @@ dv_topple_h:                            ; (dt_h: its height)
         and CELL_FLAGS
         or c
         ld (hl),a
+        MAP_CHANGED
         ld de,(dt_h)
         ld (iy+2*COLLAPSE_N),e
         ld (iy+2*COLLAPSE_N+1),d

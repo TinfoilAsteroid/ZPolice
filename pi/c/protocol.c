@@ -11,8 +11,9 @@ uint32_t page_address(unsigned page, unsigned offset)
 
 static uint8_t txb[MAX_TRANSFER], rxb[MAX_TRANSFER];
 
-static int x(PiDebug *d, size_t n)
+static int x(PiDebug *d, size_t n, uint32_t hz)
 {
+    d->t->speed = hz;
     d->commands++;
     d->bytes += n;
     return d->t->exchange(d->t, txb, rxb, n);
@@ -22,7 +23,7 @@ int dbg_version(PiDebug *d, int *version, int *caps)
 {
     memset(txb, 0, 4);
     txb[0] = CMD_VERSION;
-    if (x(d, 4))
+    if (x(d, 4, d->read_hz))
         return -1;
     *version = rxb[2] >> 4;
     *caps = rxb[3];
@@ -46,7 +47,7 @@ int dbg_read_sram(PiDebug *d, uint32_t addr, uint8_t *out, size_t n)
         size_t k = n < step ? n : step;
         addr6(CMD_SRAM_R, addr, k);
         memset(txb + 6, 0, k + 1);
-        if (x(d, k + 7))
+        if (x(d, k + 7, d->read_hz))
             return -1;
         memcpy(out, rxb + 7, k);
         out += k;
@@ -63,7 +64,7 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n)
         size_t k = n - s < step ? n - s : step;
         addr6(CMD_SRAM_W, addr + s, k);
         memcpy(txb + 6, data + s, k);
-        if (x(d, k + 6))
+        if (x(d, k + 6, d->write_hz))
             return -1;
     }
     return 0;
@@ -105,6 +106,8 @@ void header_read(Header *h, const uint8_t *r)
     h->zrec = r[MB_ZREC];
     h->human_max = r[MB_HUMAN_MAX];
     h->hrec = r[MB_HREC];
+    h->map_ver = r[MB_MAP_VER];
+    h->figs_seq = r[MB_FIGS_SEQ];
     const uint8_t *c = r + MB_CAMERA;
     h->cam_x = c[0] | c[1] << 8 | (uint32_t)c[2] << 16;
     h->cam_z = c[3] | c[4] << 8 | (uint32_t)c[5] << 16;

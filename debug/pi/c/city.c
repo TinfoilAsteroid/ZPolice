@@ -217,12 +217,16 @@ static int bld_out(const View *v, int i, int j)
     return fabs(X) * (v->pitched ? v->cull_c : 1) - Z1 - BLD_R >= 0;
 }
 
+static int cur_ord;                     /* the cell being done: its place in draw_cells' order */
+
 static Entry *add(Frame *f)
 {
     if (f->n >= f->cap) {
         f->full = 1;
         return NULL;
     }
+    f->e[f->n].ord = (uint16_t)cur_ord;
+    f->e[f->n].id = (uint16_t)f->n;
     return &f->e[f->n++];
 }
 
@@ -384,6 +388,7 @@ void city_frame(const View *v, const City *c, Frame *o)
         int j = row_at(v->cz, r, kj);
         for (int ki = 0; ki < n; ki++) {
             int i = row_at(v->cx, r, ki);
+            cur_ord = kj * n + ki;
             int byte = code_at(c, i, j);
             if (byte < 0)
                 continue;                /* off the map */
@@ -442,4 +447,52 @@ void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf)
             buf[xy[1] * 256 + xy[0]] = (uint8_t)col;
         }
     }
+}
+
+void city_figs(const View *v, const City *c, const uint8_t *marks, Frame *o)
+{
+    o->n = o->full = o->polys = 0;
+    int r = v->r, n = 2 * r + 1, g = v->grid;
+    for (int kj = 0; kj < n; kj++) {
+        int j = row_at(v->cz, r, kj);
+        for (int ki = 0; ki < n; ki++) {
+            int i = row_at(v->cx, r, ki);
+            cur_ord = kj * n + ki;
+            int byte = code_at(c, i, j);
+            if (byte < 0)
+                continue;
+            if (i != v->cx && walk_out(v, i, j))
+                continue;
+            if ((byte & CELL_CODE) == v->vd)
+                continue;
+            if (!marks[j * g + i])
+                continue;
+            Entry *e = add(o);
+            if (e) {
+                e->kind = E_FIG;
+                e->idx = (uint16_t)(j * g + i);
+                fig_rect(v, c, i, j, e);
+            }
+        }
+    }
+}
+
+void merge_figs(const Frame *b, const Frame *figs, Frame *out)
+{
+    out->n = out->full = 0;
+    out->polys = b->polys;
+    int i = 0, k = 0;
+    while (i < b->n || k < figs->n) {
+        const Entry *e;
+        if (k >= figs->n || (i < b->n && b->e[i].ord <= figs->e[k].ord))
+            e = &b->e[i++];              /* (a cell's building before its figures) */
+        else
+            e = &figs->e[k++];
+        if (out->n >= out->cap) {
+            out->full = 1;
+            return;
+        }
+        out->e[out->n++] = *e;
+    }
+    out->full = b->full || figs->full;
 }

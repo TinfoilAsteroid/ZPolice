@@ -22,6 +22,7 @@
 /* ---- the transport: one call is one chip select; every byte sent clocks one back ---- */
 typedef struct Transport {
     int (*exchange)(struct Transport *t, const uint8_t *tx, uint8_t *rx, size_t n);   /* 0: done */
+    uint32_t speed;                      /* the clock for the next exchange (spi.c; 0: its own) */
     void (*close)(struct Transport *t);
 } Transport;
 
@@ -39,6 +40,7 @@ Transport *pipe_open(void);
 typedef struct {
     Transport *t;
     unsigned long commands, bytes;
+    uint32_t read_hz, write_hz;          /* the SPI clock reading (and for the small commands), writing */
 } PiDebug;
 
 uint32_t page_address(unsigned page, unsigned offset);
@@ -74,6 +76,8 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define MB_GROUND 27
 #define MB_DOT 28
 #define MB_DOT_R 29
+#define MB_MAP_VER 30
+#define MB_FIGS_SEQ 31
 #define MB_CAMERA 32
 #define MB_TRIG 44
 #define MB_LIST_LEN 52
@@ -108,6 +112,7 @@ typedef struct {
     int grid, view_h, view_cy, nr, vd, flags, view_r;
     int horizon, canvas_page, grey, sky, ground, dot, dot_r;
     int fig_page, zombies_at, humans_at, nmon, zrec, human_max, hrec;
+    int map_ver, figs_seq;
     int map_page, map_at, col_at;
     uint32_t cam_x, cam_z;               /* world units * 256 (24 bits) */
     int cam_y, yaw, pitch, yaw_frac, pitch_frac;
@@ -155,6 +160,8 @@ typedef struct {
     uint8_t pts[MAXV][2];
     uint8_t x0, x1, y0, y1;              /* the screen rectangle it covers (a figure cell: at most) */
     uint16_t idx;                        /* a figure cell: its map index */
+    uint16_t ord;                        /* its cell's place in draw_cells' order (merging the figures in) */
+    uint16_t id;                         /* a polygon: its place among the buildings (owner[] counts by it) */
 } Entry;
 
 typedef struct {
@@ -169,6 +176,11 @@ typedef struct {
 void view_init(View *v, const Header *h, int own_trig);
 /* The frame's entries, back to front, into f (f->e, f->cap set). */
 void city_frame(const View *v, const City *c, Frame *f);
+/* The figure cells only (marks: GRID x GRID, CELL_ZOMBIE / CELL_HUMAN where figures are), in their places in the
+ * same order, into figs; then merge_figs: the buildings (b, from city_frame with no marks) and the figure cells
+ * into out, each figure after its cell's building */
+void city_figs(const View *v, const City *c, const uint8_t *marks, Frame *figs);
+void merge_figs(const Frame *b, const Frame *figs, Frame *out);
 /* The street dots (draw_dots: each grid corner whose four cells are open, in view) into buf, colour col */
 void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf);
 
@@ -182,12 +194,13 @@ void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *ow
 /* The figures' list, with occlusion: the figure cells not wholly hidden, and the visible polygons after them
  * over them (the Z80 fills those again after the figure); length, or -1 / -2 as encode_list.  *figs, *polys:
  * how many of each went in */
-int encode_figs(const Frame *f, int view_h, int grey, const uint16_t *owner, uint8_t *out, size_t cap,
-                int *figs, int *polys);
+int encode_figs(const Frame *f, const Frame *b, int view_h, int grey, const uint16_t *owner, uint8_t *out,
+                size_t cap, int *figs, int *polys);
 /* The list without what's hidden, for the Z80 to draw it all: the polygons that own a pixel of the frame and the
- * figure cells not wholly covered by polygons after them, in order; length, or -1 / -2 as encode_list */
-int encode_visible(const Frame *f, int view_h, const uint16_t *owner, uint8_t *out, size_t cap, int *figs,
-                   int *polys);
+ * figure cells not wholly covered by polygons after them, in order; length, or -1 / -2 as encode_list.  f: the
+ * buildings and the figures; b: the buildings alone, as filled (owner[] counts by their ids) */
+int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
+                   int *figs, int *polys);
 
 /* ---- accel.c ---- */
 /* P_WAITING: a frame worked out, waiting for the view to be ready to draw into; P_LINK: the transport failed */
@@ -200,10 +213,13 @@ typedef struct {
     int grey_roofs;                      /* 1: the roofs grey (proof the Pi draws them) */
     int own_trig;                        /* 1: the Pi's own sines, cosines and the camera's fraction */
     int have_seq, last_seq;
+    int pending, pend_seq;               /* the buildings worked out, waiting for the figures (FigsSeq) */
+    int have_map, map_ver;               /* the map copied (whole, at map_ver) */
+    unsigned long map_reads;             /* times the whole map was read */
     double t0;
     unsigned long frames, errors, pixels_bytes;
     int last_figs, last_redo;            /* the last frame's figure cells and polygons in the list */
-    double t_maths, t_send;              /* the last frame's maths and sending times, ms */
+    double t_maths, t_send, t_figs;      /* the last frame's: stage A's maths, sending the view, stage B, ms */
     double last_ms;
     int last_polys;
     void (*log)(const char *text);

@@ -81,6 +81,9 @@ PIMB_SKY        equ 26          ; the view's colours: sky     assembled
 PIMB_GROUND     equ 27          ;   (the wall's, SKY_IS_WALL), ground,
 PIMB_DOT        equ 28          ;   the street dots
 PIMB_DOT_R      equ 29          ; dot_r                       Z80, each frame
+PIMB_MAP_VER    equ 30          ; map_ver: the map changed    Z80, each frame
+PIMB_FIGS_SEQ   equ 31          ; FrameSeq once the figures   Z80, each frame
+                                ; have moved (pi_figs): the frame's second half
 PIMB_CAMERA     equ 32          ; cam_x .. pitch, 12 bytes  Z80, each frame
 PIMB_TRIG       equ 44          ; sin_y, cos_y, sin_p, cos_p (S7.8)  Z80
 PIMB_LIST_LEN   equ 52          ; DW the list's bytes       Pi
@@ -147,10 +150,12 @@ pi_init:
         nextreg OCC_MMU,PAGE_OCC0
         ret
 
-; main_loop, after the game logic (the camera, the map's figure marks are
-; this frame's) and before the view is drawn: the frame to the Pi, if it's
-; there and ready.  A late answer (done or error after a time out) hands the
-; turn back: the Z80 draws this frame, the Pi the next.
+; main_loop, as soon as the camera is this frame's (setup_frame), before the
+; rest of the game logic: the frame to the Pi, if it's there and ready, so
+; it works out the buildings while the figures move.  pi_figs, after the
+; logic, tells it they have: then it finishes the frame (the figures, the
+; occlusion).  A late answer (done or error after a time out) hands the turn
+; back: the Z80 draws this frame, the Pi the next.
 pi_begin:
         xor a
         ld (pi_pending),a
@@ -181,6 +186,8 @@ pi_begin:
         ld (PI_MB+PIMB_HORIZON),a
         ld a,(dot_r)
         ld (PI_MB+PIMB_DOT_R),a
+        ld a,(map_ver)
+        ld (PI_MB+PIMB_MAP_VER),a
         ld a,$13                        ; the shadow Layer 2: where it draws
         call read_nextreg
         add a,a
@@ -217,6 +224,38 @@ pi_begin:
         ld (PI_MB+PIMB_STATUS),a
         ld (pi_offline),a
         jr .off
+
+; main_loop, after the game logic: the figures have moved (and the map's
+; marks are theirs): the frame's second half to the Pi, with the heights
+; again (a collapse's, this frame's)
+pi_figs:
+        ld a,(pi_pending)
+        or a
+        ret z
+        nextreg OCC_MMU,PAGE_PIACCEL
+        ld hl,htab
+        ld de,PI_MB+PIMB_HTAB
+        ld bc,HTAB_SIZE
+        ldir
+        ld a,(pi_seq)
+        ld (PI_MB+PIMB_FIGS_SEQ),a
+        nextreg OCC_MMU,PAGE_OCC0
+        ret
+
+; The frame given up (GAME OVER, level complete: no view drawn): the Pi lets
+; it go (Command wait: its status error, handed back by pi_begin next time)
+pi_cancel:
+        ld a,(pi_pending)
+        or a
+        ret z
+        xor a
+        ld (pi_pending),a
+        ld (pi_skip),a
+        nextreg OCC_MMU,PAGE_PIACCEL
+        ld a,PI_CMD_WAIT
+        ld (PI_MB+PIMB_COMMAND),a
+        nextreg OCC_MMU,PAGE_OCC0
+        ret
 
 ; main_loop, in place of clear_screen: the view cleared unless the Pi draws
 ; it (pi_skip); then only the DMA set up for the spans, as clear_screen

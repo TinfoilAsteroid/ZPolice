@@ -93,20 +93,23 @@ static void rect_mark(uint8_t *dirty, const Entry *e)
             dirty[ty * TW + tx] = 1;
 }
 
-/* a figure cell (entry k) wholly hidden: every pixel of its rectangle drawn last by a polygon after it */
-static int fig_hidden(const Entry *e, int k, int view_h, const uint16_t *owner)
+/* a figure cell wholly hidden: every pixel of its rectangle drawn last by a polygon after it (a later cell's:
+ * its own cell's building comes before it) */
+static int fig_hidden(const Entry *e, const Frame *b, int view_h, const uint16_t *owner)
 {
     if (e->y0 >= view_h)
         return 1;
     int y1 = e->y1 < view_h ? e->y1 : view_h - 1;
     for (int y = e->y0; y <= y1; y++)
-        for (int x = e->x0; x <= e->x1; x++)
-            if (owner[y * 256 + x] <= (unsigned)k + 1)
+        for (int x = e->x0; x <= e->x1; x++) {
+            unsigned o = owner[y * 256 + x];
+            if (!o || b->e[o - 1].ord <= e->ord)
                 return 0;
+        }
     return 1;
 }
 
-/* the polygons that own a pixel of the picture */
+/* the polygons (b's ids) that own a pixel of the picture */
 static void owners(const Frame *f, int view_h, const uint16_t *owner, uint8_t *seen)
 {
     memset(seen, 0, (size_t)f->n);
@@ -115,22 +118,22 @@ static void owners(const Frame *f, int view_h, const uint16_t *owner, uint8_t *s
             seen[owner[p] - 1] = 1;
 }
 
-int encode_visible(const Frame *f, int view_h, const uint16_t *owner, uint8_t *out, size_t cap, int *figs,
-                   int *polys)
+int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
+                   int *figs, int *polys)
 {
     static uint8_t seen[MAX_ENTRIES];
-    owners(f, view_h, owner, seen);
+    owners(b, view_h, owner, seen);
     size_t len = 0;
     *figs = *polys = 0;
     for (int k = 0; k < f->n; k++) {
         const Entry *e = &f->e[k];
         int r = 0;
         if (e->kind == E_FIG) {
-            if (fig_hidden(e, k, view_h, owner))
+            if (fig_hidden(e, b, view_h, owner))
                 continue;
             r = put_fig(e, out, cap, &len);
             (*figs)++;
-        } else if (seen[k]) {
+        } else if (seen[e->id]) {
             r = put_poly(e, -1, out, cap, &len);
             (*polys)++;
         }
@@ -140,12 +143,12 @@ int encode_visible(const Frame *f, int view_h, const uint16_t *owner, uint8_t *o
     return finish(f, out, cap, len);
 }
 
-int encode_figs(const Frame *f, int view_h, int grey, const uint16_t *owner, uint8_t *out, size_t cap,
-                int *figs, int *polys)
+int encode_figs(const Frame *f, const Frame *b, int view_h, int grey, const uint16_t *owner, uint8_t *out,
+                size_t cap, int *figs, int *polys)
 {
     static uint8_t seen[MAX_ENTRIES];    /* a polygon owns a pixel of the picture */
     uint8_t dirty[TW * TH];
-    owners(f, view_h, owner, seen);
+    owners(b, view_h, owner, seen);
     memset(dirty, 0, sizeof dirty);
     int any = 0;
     size_t len = 0;
@@ -154,13 +157,13 @@ int encode_figs(const Frame *f, int view_h, int grey, const uint16_t *owner, uin
         const Entry *e = &f->e[k];
         int r = 0;
         if (e->kind == E_FIG) {
-            if (fig_hidden(e, k, view_h, owner))
+            if (fig_hidden(e, b, view_h, owner))
                 continue;                /* behind buildings: not drawn at all */
             rect_mark(dirty, e);
             any = 1;
             r = put_fig(e, out, cap, &len);
             (*figs)++;
-        } else if (any && seen[k] && rect_dirty(dirty, e)) {
+        } else if (any && seen[e->id] && rect_dirty(dirty, e)) {
             rect_mark(dirty, e);
             r = put_poly(e, grey, out, cap, &len);
             (*polys)++;

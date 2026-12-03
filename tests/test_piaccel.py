@@ -236,7 +236,7 @@ def test_mailbox_layout_matches():
                  "PIMB_SKY": mb.SKY, "PIMB_GROUND": mb.GROUND, "PIMB_DOT": mb.DOT, "PIMB_DOT_R": mb.DOT_R,
                  "PIMB_FIG_PAGE": mb.FIG_PAGE, "PIMB_ZOMBIES_AT": mb.ZOMBIES_AT, "PIMB_HUMANS_AT": mb.HUMANS_AT,
                  "PIMB_NMON": mb.NMON, "PIMB_ZREC": mb.ZREC, "PIMB_HUMAN_MAX": mb.HUMAN_MAX, "PIMB_HREC": mb.HREC,
-                 "PI_FILL_MARK": mb.FILL_MARK,
+                 "PI_FILL_MARK": mb.FILL_MARK, "PIMB_MAP_VER": mb.MAP_VER, "PIMB_FIGS_SEQ": mb.FIGS_SEQ,
                  "PIMB_LIST_LEN": mb.LIST_LEN, "PIMB_STATS": mb.STATS, "PIMB_LIST": mb.LIST, "PIMB_SIZE": mb.SIZE,
                  "PI_VERSION": mb.VERSION, "PI_CMD_DRAW": mb.CMD_DRAW, "PI_CMD_WAIT": mb.CMD_WAIT,
                  "PI_ST_READY": mb.ST_READY, "PI_ST_BUSY": mb.ST_BUSY, "PI_ST_DONE": mb.ST_DONE,
@@ -337,7 +337,7 @@ def test_c_bad_mailbox():
     page = cpu.page(mb.MAILBOX_PAGE)
     page[0:4] = mb.MAGIC
     page[mb.VERSION_AT] = mb.VERSION
-    page[mb.COMMAND], page[mb.STATUS], page[mb.FRAME_SEQ] = mb.CMD_DRAW, mb.ST_READY, 7
+    page[mb.COMMAND], page[mb.STATUS], page[mb.FRAME_SEQ], page[mb.FIGS_SEQ] = mb.CMD_DRAW, mb.ST_READY, 7, 7
     page[mb.GRID], page[mb.VIEW_H], page[mb.NEAR], page[mb.VIEW_R] = 64, 128, 16, 200
     log = []
     a = PiC(nexsim.PiDebugSlave(cpu), log=log.append, args=["--no-cull"])
@@ -730,6 +730,44 @@ def deploy_boot(baud, files=None):
         return shell, state, speed, (pis[0] if pis else None)
 
 
+def test_c_map_copy():
+    """pi/c's default keeps its own copy of the map, read again only when map_ver changes: a building in view
+    knocked down (made road) with MAP_CHANGED's count, every picture still the Python's (which reads the map
+    fresh each frame); knocked down without the count, the Pi's pictures keep the building (its copy)"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    sym = zp.sym
+
+    def knock(bump):
+        def hook(cpu, pi):
+            flips(cpu, 2)                               # (the Pi's copy read first)
+            m = cpu.page(sym["PAGE_OCC1"])
+            base = sym["city_map"] - sym["TABLES_ADDR"]
+            x, z = tr.VIEWS[0][0], tr.VIEWS[0][1]
+            for dz in range(2, 8):                      # the first building ahead of view 0
+                k = base + (z + dz) * 64 + x
+                if m[k] & 0x1F and m[k] & 0x1F < 16:
+                    m[k] &= 0xE0
+                    break
+            if bump:
+                cpu.wr(sym["map_ver"], (cpu.rd(sym["map_ver"]) + 1) & 255)
+        return hook
+
+    def go(c, bump):
+        return views(True, after_start=knock(bump), c=c, args=["--z80-trig"] if c else ())
+    py_pics = with_build(NEX, SYM, lambda: go(False, True))[0]
+    pics, _, pi, _, _ = with_build(NEX, SYM, lambda: go(True, True))
+    zp.check(not pi.log and pi.accel.errors == 0, f"errors: {pi.log}")
+    bad = [i for i, (p, q) in enumerate(zip(pics, py_pics)) if p != q]
+    zp.check(not bad, f"views {bad} aren't the Python's after the map changed")
+    stale = with_build(NEX, SYM, lambda: go(True, False))[0]
+    zp.check(stale[0] != py_pics[0], "the map copy was read again with no change counted (or the building "
+             "isn't in view 0)")
+
+
 def test_deploy():
     """At start-up the PI_ACCEL build finds AlpineNext's shell on the Pi's UART (here at 576000 baud, the 4th
     speed it tries), sends tools/pi_build.py's program (pi/bin/piaccel) with its acknowledged chunks and md5
@@ -785,7 +823,7 @@ def test_bad_mailbox():
     page[0:4] = mb.MAGIC
     page[mb.VERSION_AT] = mb.VERSION
     page[mb.PRESENT] = mb.PRESENT_MARK
-    page[mb.COMMAND], page[mb.STATUS], page[mb.FRAME_SEQ] = mb.CMD_DRAW, mb.ST_READY, 7
+    page[mb.COMMAND], page[mb.STATUS], page[mb.FRAME_SEQ], page[mb.FIGS_SEQ] = mb.CMD_DRAW, mb.ST_READY, 7, 7
     page[mb.GRID], page[mb.VIEW_H], page[mb.NEAR], page[mb.VIEW_R] = 64, 128, 16, 200
     a = PiAccel(PiDebug(nexsim.PiDebugSlave(cpu)))
     zp.check(a.poll() == "error", "not an error")

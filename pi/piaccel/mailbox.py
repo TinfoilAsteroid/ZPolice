@@ -41,6 +41,8 @@ SKY = 26                # assembled: the view's colours, sky (the wall's), groun
 GROUND = 27
 DOT = 28
 DOT_R = 29              # Z80, each frame: dot_r
+MAP_VER = 30            # Z80, each frame: map_ver (the map changed when it does)
+FIGS_SEQ = 31           # Z80, each frame: FrameSeq once the figures have moved (the frame's second half)
 CAMERA = 32             # Z80, each frame: cam_x (3), cam_z (3), cam_y (2), yaw_frac, yaw, pitch_frac, pitch
 TRIG = 44               # Z80, each frame: sin_y, cos_y, sin_p, cos_p, S7.8
 LIST_LEN = 52           # Pi: DW the list's bytes, its end mark included
@@ -92,6 +94,7 @@ class Header:
         self.map_at, self.col_at = struct.unpack_from("<HH", r, MAP_AT)
         self.grid, self.view_h, self.view_cy, self.near, self.void, self.flags = r[GRID:FLAGS + 1]
         self.horizon, self.canvas_page, self.grey = r[HORIZON], r[CANVAS_PAGE], r[GREY]
+        self.map_ver, self.figs_seq = r[MAP_VER], r[FIGS_SEQ]
         c = r[CAMERA:CAMERA + 12]
         self.cam_x = c[0] | c[1] << 8 | c[2] << 16          # world units * 256
         self.cam_z = c[3] | c[4] << 8 | c[5] << 16

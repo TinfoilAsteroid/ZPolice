@@ -820,6 +820,7 @@ base_damage:
         ld bc,city_col
         add hl,bc
         ld (hl),GROUND_COL
+        MAP_CHANGED
         ld a,MAP_BG
         jp map_pix                      ; and on the map (map.asm)
 

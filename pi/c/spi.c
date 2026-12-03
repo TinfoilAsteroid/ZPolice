@@ -28,7 +28,7 @@ static int spi_exchange(Transport *t, const uint8_t *tx, uint8_t *rx, size_t n)
     x.tx_buf = (unsigned long)tx;
     x.rx_buf = (unsigned long)rx;
     x.len = (uint32_t)n;
-    x.speed_hz = s->hz;
+    x.speed_hz = t->speed ? t->speed : s->hz;   /* (each exchange its own: reading, writing) */
     x.bits_per_word = 8;
     if (ioctl(s->fd, SPI_IOC_MESSAGE(1), &x) < 0) {
         fprintf(stderr, "spi: %s\n", strerror(errno));

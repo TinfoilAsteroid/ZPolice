@@ -189,6 +189,18 @@ CELL_HUMAN_B    equ 6
 CELL_ZOMBIE_B   equ 7
 CELL_HUMAN      equ 1<<CELL_HUMAN_B
 CELL_ZOMBIE     equ 1<<CELL_ZOMBIE_B
+
+; city_map's codes or city_col changed (a level's map, the base hit, the devil's
+; buildings coming down): map_ver counts on, so the Pi accelerator, which keeps
+; its own copy of the map, reads it again (piaccel.asm).  Keeps every register
+; and the flags.
+        MACRO MAP_CHANGED
+        push af
+        ld a,(map_ver)
+        inc a
+        ld (map_ver),a
+        pop af
+        ENDM
 TILE_M          equ 20          ; metres per tile (reference scale)
 TILE_UNITS      equ 256         ; world units per tile
 HEIGHT_M        equ 10          ; metres per height unit
@@ -1159,6 +1171,7 @@ next_level:
 .wok:   nextreg CODE_MMU,PAGE_AUDIO     ; the engines on (audio.asm; the
         call engine_start               ; interrupt plays them)
         call base_init                  ; the pad and terrace, at full strength
+        MAP_CHANGED                     ; (and the level's map: load_level)
         nextreg LOGIC_MMU,PAGE_WEAPONS
         call weapons_reset
         call l2_game_mode               ; Layer 2 256x192 again, if a screen
@@ -1214,6 +1227,9 @@ main_loop:
         nextreg LOGIC_MMU,PAGE_PLAYER   ; input/movement logic at $C000
         call update_player
         call setup_frame
+    IFDEF PI_ACCEL
+        call pi_begin                   ; the camera to the Pi: it works out
+    ENDIF                               ; the buildings during the logic
         call zombie_update              ; walk the zombies (page at $2000)
         nextreg LOGIC_MMU,PAGE_SPECIAL  ; and fly the special monsters
         call spec_update                ; (specials.asm)
@@ -1231,18 +1247,28 @@ main_loop:
         ld a,(game_over)
         or a
         jr z,.play
+    IFDEF PI_ACCEL
+        call pi_cancel                  ; (the Pi's frame given up)
+    ENDIF
         nextreg LOGIC_MMU,PAGE_MENU     ; the VTOL or the pad destroyed:
         jp game_over_screen             ; GAME OVER over the view (menu.asm)
 .play:  ld a,(level_done)
         or a
         jr z,.go
+    IFDEF PI_ACCEL
+        call pi_cancel
+    ENDIF
         nextreg LOGIC_MMU,PAGE_LEVELEND ; the last wave wiped out: level
         jp level_complete_screen        ; complete (levelend.asm) -> next_level
 .go:
     IFDEF PI_ACCEL
-        call pi_begin                   ; the view's maths to the Pi, if it's
-    ENDIF                               ; there (piaccel.asm)
+        call pi_figs                    ; the figures moved: the Pi finishes
+    ENDIF                               ; the frame (piaccel.asm)
         call map_shadow
+    IFDEF PI_ACCEL
+        nextreg CODE_MMU,PAGE_HUD       ; the HUD meanwhile (the lower third
+        call draw_hud                   ; and the gauges: none of the view)
+    ENDIF
     IFDEF DRAW_FPS
         call vtick
     ENDIF
@@ -1277,7 +1303,9 @@ main_loop:
         call draw_reticule              ; the missile lock (city2.asm)
         nextreg ULA_MMU,PAGE_ULA0       ; the ULA screen back at $8000
         nextreg CODE_MMU,PAGE_HUD       ; ULA HUD code at $E000
-        call draw_hud
+    IFNDEF PI_ACCEL
+        call draw_hud                   ; (with the Pi: before the view)
+    ENDIF
     IFDEF WAIT_FOR_VBLANK
         call wait_vblank
     ENDIF
@@ -2632,6 +2660,7 @@ vtol_hp:    db VTOL_HP                  ; the VTOL's hit points (newGame)
 vtol_dead:  db 0                        ; 1: destroyed (hit points 0)
 fire_held:  db 0                        ; not 0: fire held, flying (the weapon
                                         ; LEDs: draw_wpn_leds)
+map_ver:    db 0                        ; MAP_CHANGED: city_map / city_col changed
 enemy_alert: db 0                       ; 1: a monster attacked the VTOL or
                                         ; shot at it (the enemy LED: draw_leds)
 dead_down:  db 0                        ; 1: the wreck has hit the ground
@@ -2934,13 +2963,14 @@ pi_mailbox:
         db SKY_COL
         ENDIF
         db GROUND_COL, DOT_COL, VIEW_R-1        ; Ground, Dot, DotR
+        db 0, 0                         ; MapVer, FigsSeq
         ds PIMB_FIG_PAGE - ($ - pi_mailbox), 0
         db PAGE_ZOMBIE
         dw zombies - ZOMBIE_ADDR, humans - ZOMBIE_ADDR
         db NMON, ZREC, HUMAN_MAX, HREC
         ds PIMB_LIST - ($ - pi_mailbox), 0
         db PI_LIST_END
-        ASSERT PIMB_GREY == PIMB_FLAGS + 3 && PIMB_DOT_R < PIMB_CAMERA
+        ASSERT PIMB_GREY == PIMB_FLAGS + 3 && PIMB_FIGS_SEQ < PIMB_CAMERA
         ASSERT PIMB_HREC < PIMB_LIST && PIMB_STATS + 8 <= PIMB_HTAB
         ASSERT city_map - TABLES_ADDR < MEMBANK_SIZE && city_col - TABLES_ADDR < MEMBANK_SIZE
 
