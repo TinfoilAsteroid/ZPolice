@@ -239,6 +239,29 @@ Drawing changing hands changes the Pi's Present mark (`S` or `F`). `pi_begin` no
 
 No errors, no frame missed. So the Pi drawing is the default. Busier scenes (a late level, the devil) haven't been measured.
 
+### Steadier frames (F5 and F7, 2026-12-21; measured on a real Next the same day)
+
+PI FILL A/B on a real Next, 27 turns with the Pi drawing and 26 with its maths, 95 frames each (key 9, D's log), against F1's run before F5 and F7 (other scenes, so the drawing's numbers are near enough the same):
+
+| The Next's whole frame | Before (F1) | Now: mean | Turns' means | Each turn: 95% within | Slowest | Over 20 ms |
+|---|---|---|---|---|---|---|
+| Pi draws | 10.8 ms (8.4-11.8) | 10.0 ms (100 fps) | 7.5-13.2 | mean + 0.6 to 3.2 | 16.8 | none |
+| Pi's maths | 26.2 ms (25.1-27.5) | 17.0 ms (59 fps) | 14.2-21.3 | mean + 0.6 to 3.0 | 24.6 | 218 of 2,470 (6 busy turns) |
+
+- The maths only is a third faster (38 -> 59 fps): F5's rectangles mostly, as in the emulator. The drawing is about the same.
+- Within a turn the frames are even: 95% within 3 ms of the mean. What changes is the scene: the turns' means follow the view's bytes written (174 bytes: 8.0 ms; 892: 12.3 ms).
+- The Pi took full clock, real-time priority and the writes together; 0 errors and 0 frames missed in 6,607. Its own time is 3.7-6.9 ms a frame, so the Next is the limit now, not the Pi or the link. In the busiest maths turns its waiting rose to 3 ms.
+- Quiet, with the Pi drawing (500 frames each): 6.8 and 7.3 ms, slowest 8.1 and 10.2.
+
+- **The log says how even the frames are:** after the mean, `95% within NN.N, slowest NN.N, N over 20` (ms; over 20: missed 50 fps).
+- **F5, rectangles in the maths' list:** rows of a visible polygon that are alike go as `LIST_RECT` (3 rows or more), those between as `LIST_SPANS`, so the Z80 needn't look for the rectangles again. The Next's frame with the Pi's maths, played scenes, the hardware build in the emulator: level 10 23.1 -> 16.6 ms, level 25 20.8 -> 17.5, level 40 20.9 -> 17.3; the slowest of each 24.3 -> 17.7, 23.4 -> 19.8, 22.9 -> 19.7; the list half as long or less. The pictures are the same, pixel for pixel. Nothing changes with the Pi drawing.
+- **F7, the link:**
+  - Most polls read 32 bytes (to FigsSeq), not 160: 0.08 ms of link at 4 MHz, not 0.33. When the figures are ready only their length is read, not the header again. One poll in 20, and the first after each frame, is the whole header (new settings).
+  - Between frames it polls about every 0.2 ms, not 0.5 and more. With the game paused it sleeps 1 ms between polls.
+  - Writes go together in one system call (`dbg_queue_sram`, `dbg_flush`; `SPI_IOC_MESSAGE(n)` with `cs_change`): the list with the frame's end, the view's pixels with its list. Tried once at the start and read back; if it's not right, one at a time (`--no-batch`: always).
+  - `SCHED_FIFO` priority 10 and the CPU's governor on `performance` until the Pi restarts (`--no-tune`: neither). The log says if either is refused.
+  - The view is compared with its copy 4 bytes at a time.
+
 ### Strips and the dots from the Pi (from 2026-12-03)
 
 Profiled in the emulator (the ten render views, the Pi's time not counted), the Next's frame in the default mode was 28.9 ms, of which `fill_poly` 15.4 ms (edge walking 3 ms of it), `draw_dots` 2.9 ms, `clear_screen` 2.5 ms; the figures (projection and drawing) 0.7 ms and the rounds and particles 0.3 ms. So:

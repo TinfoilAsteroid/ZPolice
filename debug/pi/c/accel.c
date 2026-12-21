@@ -8,6 +8,7 @@
  * buffer as rectangles and spans for the Z80 to fill (fill.c, encode_changes), then, in a second list, the figures
  * and the rest.  --no-cull (PRESENT_MARK): the whole list, as the Python's; the Z80 places the figures. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -157,16 +158,31 @@ static void stat_clear(PiAccel *a)
 
 /* the means since the last line: the Next's whole frame (from one camera to the next: what it runs at), and where the
  * Pi's time in it went.  waiting: the Pi waiting for the Next to move the figures */
+static int by_size(const void *p, const void *q)
+{
+    float a = *(const float *)p, b = *(const float *)q;
+    return (a > b) - (a < b);
+}
+
 static void stat_say(PiAccel *a)
 {
-    char msg[400];
+    char msg[500];
     double n = a->st_n, p = a->st_gaps ? a->st_period / a->st_gaps : 0;
     if (!a->st_n)
         return;
-    snprintf(msg, sizeof msg, "%s: %d frames, %.1f ms each (%.1f fps); the Pi %.1f ms: buildings %.1f, view %.1f, "
+    int g = a->st_gaps < ST_MAX ? a->st_gaps : ST_MAX, over = 0;
+    double most = 0, slowest = 0;        /* (how even: 95% of the frames under, the slowest, how many past 50 fps) */
+    if (g) {
+        qsort(a->st_gap, (size_t)g, sizeof a->st_gap[0], by_size);
+        most = a->st_gap[(g * 95 + 99) / 100 - 1];
+        slowest = a->st_gap[g - 1];
+        for (int k = 0; k < g; k++)
+            over += a->st_gap[k] > 20;
+    }
+    snprintf(msg, sizeof msg, "%s: %d frames, %.1f ms each (%.1f fps), 95%% within %.1f, slowest %.1f, %d over 20; the Pi %.1f ms: buildings %.1f, view %.1f, "
              "waiting %.1f, figures and list %.1f; the link: %.0f bytes read, %.0f written (view %.0f); "
              "%lu errors", a->fill ? "Pi draws" : a->cull ? "Pi's maths" : "whole list", a->st_n, p,
-             p > 0 ? 1000 / p : 0, a->st_ms / n, a->st_maths / n, a->st_send / n, a->st_wait / n, a->st_figs / n,
+             p > 0 ? 1000 / p : 0, most, slowest, over, a->st_ms / n, a->st_maths / n, a->st_send / n, a->st_wait / n, a->st_figs / n,
              a->st_rd / n, a->st_wr / n, a->st_sent / n, a->errors);
     say(a, msg);
     stat_clear(a);
@@ -187,6 +203,8 @@ static void stat_add(PiAccel *a, int seq)
         return;
     }
     if (next && gap < 1000) {            /* (the frame before this one's: not over a pause) */
+        if (a->st_gaps < ST_MAX)
+            a->st_gap[a->st_gaps] = (float)gap;
         a->st_period += gap;
         a->st_gaps++;
     }
@@ -230,10 +248,12 @@ static PollResult finish_frame(PiAccel *a, int seq, int len, int polys)
         sb[2 * k] = st[k] & 255;
         sb[2 * k + 1] = st[k] >> 8;
     }
-    if (dbg_write_sram(a->d, MAILBOX + MB_STATS, sb, 8) || put1(a, MB_ERROR, (uint8_t)error) ||
-        put1(a, MB_DONE_SEQ, (uint8_t)seq) ||          /* before the status: the Z80 reads DoneSeq first */
-        put1(a, MB_STATUS, (uint8_t)status))
+    uint8_t eb = (uint8_t)error, qb = (uint8_t)seq, tb = (uint8_t)status;
+    if (dbg_queue_sram(a->d, MAILBOX + MB_STATS, sb, 8) || dbg_queue_sram(a->d, MAILBOX + MB_ERROR, &eb, 1) ||
+        dbg_queue_sram(a->d, MAILBOX + MB_DONE_SEQ, &qb, 1) ||     /* before the status: the Z80 reads DoneSeq first */
+        dbg_queue_sram(a->d, MAILBOX + MB_STATUS, &tb, 1) || dbg_flush(a->d))
         return P_LINK;
+    a->light = 0;                        /* (the next poll the whole header: new settings, the other way's turn) */
     a->have_seq = 1;
     a->last_seq = seq;
     a->pending = 0;
@@ -243,10 +263,10 @@ static PollResult finish_frame(PiAccel *a, int seq, int len, int polys)
 }
 
 /* a list into the mailbox: 0, or -4 the link */
-static int put_list(PiAccel *a, const uint8_t *list, int len)
+static int put_list(PiAccel *a, const uint8_t *list, int len)   /* (sent with the frame's end: finish_frame) */
 {
     uint8_t ll[2] = {len & 255, len >> 8};
-    if (dbg_write_sram(a->d, MAILBOX + MB_LIST, list, (size_t)len) || dbg_write_sram(a->d, MAILBOX + MB_LIST_LEN, ll, 2))
+    if (dbg_queue_sram(a->d, MAILBOX + MB_LIST, list, (size_t)len) || dbg_queue_sram(a->d, MAILBOX + MB_LIST_LEN, ll, 2))
         return -4;
     return 0;
 }
@@ -329,7 +349,7 @@ static int send_rows(PiAccel *a, uint32_t base, const uint8_t *need, const uint8
                 if (need[i])
                     e = i;
             e++;
-            if (dbg_write_sram(a->d, base + (uint32_t)s0, buf + s0, e - s0))
+            if (dbg_queue_sram(a->d, base + (uint32_t)s0, buf + s0, e - s0))
                 return -4;
             *sent += e - s0;
             i = e;
@@ -373,8 +393,17 @@ static int send_view(PiAccel *a, const Header *h, int seq)
     if (a->delta && c->valid) {
         uint8_t raw[192];
         memset(raw, 0, sizeof raw);
-        for (size_t k = 0; k < n; k++)
-            need[k] = (uint8_t)(c->dirty[k] | (buf[k] != c->img[k]));
+        for (size_t k = 0; k < n; k += 4) {              /* (4 at a time: most of it is as it was) */
+            uint32_t b, i, m;
+            memcpy(&b, buf + k, 4);
+            memcpy(&i, c->img + k, 4);
+            memcpy(&m, c->dirty + k, 4);
+            if (b != i)
+                for (size_t q = k; q < k + 4; q++)
+                    need[q] = (uint8_t)(c->dirty[q] | (buf[q] != c->img[q]));
+            else
+                memcpy(need + k, &m, 4);
+        }
         len = encode_changes(buf, need, h->view_h, raw, list, (size_t)a->list_room, &a->last_changes);
         if (len < 0) {                   /* (too much for the list) */
             len = 0;
@@ -389,8 +418,8 @@ static int send_view(PiAccel *a, const Header *h, int seq)
     }
     list[len++] = LIST_END;
     uint8_t ready[3] = {(uint8_t)(MB_LIST + len), (uint8_t)((MB_LIST + len) >> 8), (uint8_t)seq};
-    if (dbg_write_sram(a->d, MAILBOX + MB_LIST, list, (size_t)len) ||
-        dbg_write_sram(a->d, MAILBOX + MB_LIST2, ready, 3))          /* (ViewSeq last: the bytes go in order) */
+    if (dbg_queue_sram(a->d, MAILBOX + MB_LIST, list, (size_t)len) ||
+        dbg_queue_sram(a->d, MAILBOX + MB_LIST2, ready, 3) || dbg_flush(a->d))          /* (ViewSeq last: the bytes go in order) */
         return -4;
     a->list2 = MB_LIST + len;
     sent += (size_t)len;
@@ -461,6 +490,7 @@ static int put_shots(uint8_t *out, size_t len, size_t cap)
  * which pixels each owns; with --fill the view drawn and sent too */
 static PollResult stage_a(PiAccel *a, const Header *h, int seq)
 {
+    a->h = *h;                           /* (for stage B) */
     if (put1(a, MB_STATUS, ST_BUSY))
         return P_LINK;
     a->t0 = now_ms();
@@ -511,7 +541,7 @@ static PollResult stage_b(PiAccel *a, const Header *h)
             len = put_shots(list, (size_t)len, cap);
         if (len >= 0) {
             mark_drawn(h);
-            if (dbg_write_sram(a->d, MAILBOX + (unsigned)a->list2, list, (size_t)len))
+            if (dbg_queue_sram(a->d, MAILBOX + (unsigned)a->list2, list, (size_t)len))
                 return P_LINK;
         }
         a->t_figs = now_ms() - t1;
@@ -571,9 +601,33 @@ static PollResult whole_frame(PiAccel *a, const Header *h, int seq)
     return finish_frame(a, seq, len, frame.polys);
 }
 
+#define FULL_POLLS 20                    /* one poll in so many reads the whole header (new settings, no frames posted) */
+
 PollResult accel_poll(PiAccel *a)
 {
     uint8_t raw[MB_HEADER];
+    if (a->light && ++a->polls < FULL_POLLS) {           /* most polls: has anything happened? */
+        if (dbg_read_sram(a->d, MAILBOX, raw, MB_POLL))
+            return P_LINK;
+        if (!memcmp(raw + MB_MAGIC_AT, "ZPPI", 4) && raw[MB_VERSION_AT] == MB_VERSION &&
+            raw[MB_PRESENT] == (a->fill ? FILL_MARK : a->cull ? DOTS_MARK : PRESENT_MARK)) {
+            if (a->pending) {
+                if (raw[MB_COMMAND] == CMD_DRAW && raw[MB_FRAME_SEQ] == a->pend_seq) {
+                    if (raw[MB_FIGS_SEQ] != a->pend_seq)
+                        return P_WAITING;
+                    uint8_t fl[2];       /* the figures are there: all that's new in the header is their length */
+                    if (dbg_read_sram(a->d, MAILBOX + MB_FIGS_LEN, fl, 2))
+                        return P_LINK;
+                    a->h.figs_len = fl[0] | fl[1] << 8;
+                    return stage_b(a, &a->h);
+                }
+            } else if (raw[MB_STATUS] != ST_READY || raw[MB_COMMAND] != CMD_DRAW ||
+                       (a->have_seq && raw[MB_FRAME_SEQ] == a->last_seq)) {
+                return P_IDLE;
+            }
+        }
+    }
+    a->light = a->polls = 0;
     if (dbg_read_sram(a->d, MAILBOX, raw, MB_HEADER))
         return P_LINK;
     int seq = raw[MB_FRAME_SEQ];
@@ -624,12 +678,14 @@ PollResult accel_poll(PiAccel *a)
     if (a->pending) {
         if (raw[MB_COMMAND] != CMD_DRAW || seq != a->pend_seq)
             return finish_frame(a, a->pend_seq, -5, 0);  /* the game gave it up (GAME OVER, a time out) */
-        if (raw[MB_FIGS_SEQ] != a->pend_seq)
+        if (raw[MB_FIGS_SEQ] != a->pend_seq) {
+            a->light = 1;
             return P_WAITING;
-        Header h;
-        header_read(&h, raw);
-        return stage_b(a, &h);
+        }
+        header_read(&a->h, raw);
+        return stage_b(a, &a->h);
     }
+    a->light = 1;                        /* (all as it should be) */
     if (raw[MB_STATUS] != ST_READY || raw[MB_COMMAND] != CMD_DRAW || (a->have_seq && seq == a->last_seq))
         return P_IDLE;
     if (raw[MB_MODE] != mark)            /* posted under another mark (it changed since): the Next draws it, as */

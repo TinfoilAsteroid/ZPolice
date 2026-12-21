@@ -441,30 +441,8 @@ What's left:
 - [ ] **F4. The gunsight and the reticule as hardware sprites** (the rest of F4:
   the Pi resends boxes now, not rows). It would save only the Z80's drawing,
   ~3,600 T a frame (0.1 ms), and the sights would look a little different.
-- [ ] **F5. Rectangles in the Pi's list (`LIST_RECT`).** In the Pi's-maths mode
-  a wall goes as a left and right x for every row, which `pi_draw_list` copies
-  to TA / TB (29-65K T) and `fill_blocks` scans again to find the rectangle
-  the Pi knew all along (19-49K T). Send x, y, width, height, colour straight
-  to `dd_rect`; strips only for sloping rows. (The entry and its drawing are in
-  since F3, for the Pi drawing the view: only this mode's list is left.)
-  *Gain:* ~40-80K T, 1.5-3 ms (6-11% of that mode), and a shorter list.
-  *Effort:* small. To be looked at for how even the frame times are, not only the
-  mean: that mode is the slower one (F1), so it matters only when it's chosen.
-- [ ] **F7. Cheaper polling and fewer transfers.** To be looked at for steadier
-  frames (F1: the Pi drawing varied 8.4-11.8 ms with the view's changes).
-  - Each poll reads the whole header: 167 bytes, 0.33 ms at 4 MHz. Poll only
-    the few sequence and command bytes, then read the header once.
-    *Gain:* ~0.3-0.7 ms of waiting a frame.
-  - A view goes as 10 to 140 separate `ioctl`s, and the end of a frame as 5
-    more. Send them together: one `SPI_IOC_MESSAGE(n)` with `cs_change`
-    (within `bufsiz`), and the stats, error, DoneSeq and status placed next to
-    each other, status last. *Gain:* at a guessed 20-50 us a call, 1-5 ms
-    when turning; little now F3 is in (8 transfers a frame).
-  - `GAP` (24 bytes) is under 20 us of link: raise it to match the real cost
-    of a transfer (F1's log: a view of 0.55K takes 3.3 ms, 0.4 of it link).
-  - The Pi's clock governor on `performance`, and a real-time priority
-    (`SCHED_FIFO`) for piaccel; compare the view with its copy 32 bits at a
-    time, not a byte. *Gain:* unknown; the log will show it.
+- [ ] **The rest of F7: a longer `GAP`** (24 bytes), only used for rows too broken
+  up for the list. Small: F5 and F7 measured on a real Next 2026-12-21 (DONE.md).
 - [ ] **F8. A third Layer 2 buffer (not needed now: F1 found the link isn't the limit).**
   2 MB has room for 6 more pages (194-199 look free: check). The Pi sends the
   next view while the Next draws the figures on this one, so a frame takes the
@@ -624,16 +602,15 @@ game's logic), in the played scenes:
 
 "Now" is measured in the emulator. The link is down from ~21 ms to ~1-2 ms a
 turning frame with the Pi drawing. The whole frame on a real Next (F1): 10.8 ms
-with the Pi drawing, 26.2 with its maths.
+with the Pi drawing, 26.2 with its maths; after F5 and F7: 10.0 and 17.0.
 
 ### Suggested order
 
-1. F7 and F5, for steadier frames.
-2. F10, F11 and F14: small and low risk, ~2.4 ms.
-3. If windows (F25) are wanted, F8 with them.
-4. F15, F16; F12 and F13 for the frames without a Pi.
-5. Without the Pi: F17, F18, F19, then F20-F24 as wanted.
-6. F8 and F9 only if the numbers still call for them.
+1. F10, F11 and F14: small and low risk, ~2.4 ms.
+2. If windows (F25) are wanted, F8 with them.
+3. F15, F16; F12 and F13 for the frames without a Pi.
+4. Without the Pi: F17, F18, F19, then F20-F24 as wanted.
+5. F8 and F9 only if the numbers still call for them.
 
 Checks for each: tests/test_render.py (byte for byte), test_hardware.py,
 test_piaccel.py for part A (and the mailbox's version and layout, both

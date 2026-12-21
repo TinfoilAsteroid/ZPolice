@@ -74,6 +74,52 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n)
     return 0;
 }
 
+/* ---- writes sent together: each still its own chip select ---- */
+#define QUEUE_MAX 16
+static uint8_t qb[MAX_TRANSFER];
+static size_t q_n[QUEUE_MAX], q_len;
+static int q_count;
+
+int dbg_flush(PiDebug *d)
+{
+    int count = q_count;
+    size_t at = 0;
+    q_count = 0;
+    if (!count)
+        return 0;
+    if (d->t->batch && count > 1) {
+        d->t->speed = d->write_hz;
+        d->commands += (unsigned long)count;
+        d->bytes += q_len;
+        d->wr_bytes += q_len;
+        return d->t->batch(d->t, qb, q_n, count);
+    }
+    for (int k = 0; k < count; at += q_n[k++]) {
+        memcpy(txb, qb + at, q_n[k]);
+        if (x(d, q_n[k], d->write_hz))
+            return -1;
+    }
+    return 0;
+}
+
+int dbg_queue_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n)
+{
+    if (!q_count)
+        q_len = 0;
+    if ((q_count == QUEUE_MAX || q_len + n + 6 > sizeof qb) && dbg_flush(d))
+        return -1;
+    if (!q_count)
+        q_len = 0;
+    if (n + 6 > sizeof qb)
+        return dbg_write_sram(d, addr, data, n);
+    addr6(CMD_SRAM_W, addr, n);
+    memcpy(qb + q_len, txb, 6);
+    memcpy(qb + q_len + 6, data, n);
+    q_n[q_count++] = n + 6;
+    q_len += n + 6;
+    return 0;
+}
+
 static int s16(int v)
 {
     return v & 0x8000 ? v - 0x10000 : v;

@@ -186,7 +186,63 @@ void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *ow
 
 /* ---- strips: each visible polygon's own pixels ---- */
 
+#define RECT_ROWS 3                      /* rows alike, or more: a rectangle (a span costs the Z80 ~300 T, a rectangle ~650) */
+#define DD_MAX_ROWS 32                   /* and at most this many (city.asm: the sound) */
+
+static int put_rect(int x0, int y0, int x1, int y1, int col, uint8_t *out, size_t cap, size_t *len, int *entries)
+{
+    for (int y = y0; y <= y1; y += DD_MAX_ROWS) {
+        int rows = y1 - y + 1 < DD_MAX_ROWS ? y1 - y + 1 : DD_MAX_ROWS;
+        if (*len + 6 > cap)
+            return -1;
+        out[(*len)++] = LIST_RECT;
+        out[(*len)++] = (uint8_t)x0;
+        out[(*len)++] = (uint8_t)y;
+        out[(*len)++] = (uint8_t)(x1 - x0 + 1);
+        out[(*len)++] = (uint8_t)rows;
+        out[(*len)++] = (uint8_t)col;
+        (*entries)++;
+    }
+    return 0;
+}
+
 #define MAXR 16                          /* spans a row (more: the polygons instead) */
+
+/* rows start.. of one span each, xl to xr: RECT_ROWS alike or more as rectangles, those between as spans */
+static int put_strip(const uint8_t *xl, const uint8_t *xr, int start, int rows, int col, uint8_t *out, size_t cap,
+                     size_t *len, int *strips)
+{
+    int from = 0;                        /* the rows waiting to go as spans */
+    for (int k = 0; k <= rows;) {
+        int n = 1;
+        while (k + n < rows && xl[k + n] == xl[k] && xr[k + n] == xr[k])
+            n++;
+        if (k < rows && n < RECT_ROWS) {
+            k += n;
+            continue;
+        }
+        if (k > from) {
+            if (*len + 4 + 2 * (size_t)(k - from) > cap)
+                return -1;
+            out[(*len)++] = LIST_SPANS;
+            out[(*len)++] = (uint8_t)col;
+            out[(*len)++] = (uint8_t)(start + from);
+            out[(*len)++] = (uint8_t)(k - from);
+            for (int q = from; q < k; q++) {
+                out[(*len)++] = xl[q];
+                out[(*len)++] = xr[q];
+            }
+            (*strips)++;
+        }
+        if (k == rows)
+            break;
+        if (put_rect(xl[k], start + k, xr[k], start + k + n - 1, col, out, cap, len, strips))
+            return -1;
+        k += n;
+        from = k;
+    }
+    return 0;
+}
 
 static int put_strips(const Entry *e, int view_h, const uint16_t *owner, uint8_t *out, size_t cap, size_t *len,
                       int *strips)
@@ -217,19 +273,9 @@ static int put_strips(const Entry *e, int view_h, const uint16_t *owner, uint8_t
             }
         }
         if (n != prev || rows == 255) {  /* the spans' count changes: the strips so far out */
-            for (int s = 0; s < prev; s++) {
-                if (*len + 4 + 2 * (size_t)rows > cap)
+            for (int s = 0; s < prev; s++)
+                if (put_strip(xl[s], xr[s], start, rows, e->col, out, cap, len, strips))
                     return -1;
-                out[(*len)++] = LIST_STRIP;
-                out[(*len)++] = e->col;
-                out[(*len)++] = (uint8_t)start;
-                out[(*len)++] = (uint8_t)rows;
-                for (int k = 0; k < rows; k++) {
-                    out[(*len)++] = xl[s][k];
-                    out[(*len)++] = xr[s][k];
-                }
-                (*strips)++;
-            }
             prev = n;
             start = y;
             rows = 0;
@@ -276,27 +322,8 @@ typedef struct {
     int next;                            /* the piece under it, of the same colour (-1 none) */
 } Piece;
 #define MAX_PIECES 6000
-#define RECT_ROWS 3                      /* rows alike, or more: a rectangle (a span costs the Z80 ~300 T, a rectangle ~650) */
-#define DD_MAX_ROWS 32                   /* and at most this many (city.asm: the sound) */
 static Piece pieces[MAX_PIECES];
 static int npieces, row_at[194];         /* each row's first piece */
-
-static int put_rect(int x0, int y0, int x1, int y1, int col, uint8_t *out, size_t cap, size_t *len, int *entries)
-{
-    for (int y = y0; y <= y1; y += DD_MAX_ROWS) {
-        int rows = y1 - y + 1 < DD_MAX_ROWS ? y1 - y + 1 : DD_MAX_ROWS;
-        if (*len + 6 > cap)
-            return -1;
-        out[(*len)++] = LIST_RECT;
-        out[(*len)++] = (uint8_t)x0;
-        out[(*len)++] = (uint8_t)y;
-        out[(*len)++] = (uint8_t)(x1 - x0 + 1);
-        out[(*len)++] = (uint8_t)rows;
-        out[(*len)++] = (uint8_t)col;
-        (*entries)++;
-    }
-    return 0;
-}
 
 /* how many pieces from k down one rectangle can draw; its left and right */
 static int alike(int k, int *x0, int *x1)

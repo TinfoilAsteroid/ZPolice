@@ -4,6 +4,12 @@ Completed items moved from TODO.md, under the same headings.
 
 ## Pi accelerator (2026-11-25)
 
+- (Done 2026-12-21, F5 and F7, measured on a real Next the same day: the Pi's
+  maths only 26.2 -> 17.0 ms a frame (38 -> 59 fps), the Pi drawing 10.8 -> 10.0;
+  within a turn 95% of frames within 3 ms of the mean, none over 20 ms with the
+  Pi drawing. F5: the maths' list sends alike rows as rectangles. F7: smaller
+  polls, writes sent together, the Pi at full clock and real-time priority.
+  The log gives each turn's spread. Details in docs/PIACCEL.md.)
 - (Done 2026-12-21, F1: the comparison run on a real Next, from PI FILL A/B's log:
   the Pi drawing the view 10.8 ms a frame (92 fps), its maths only 26.2 ms
   (38 fps), over 43 turns of 95 frames, no errors. The Pi drawing stays the

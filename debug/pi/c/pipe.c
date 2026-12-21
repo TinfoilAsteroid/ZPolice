@@ -40,6 +40,6 @@ static void pipe_close(Transport *t)
 
 Transport *pipe_open(void)
 {
-    static Transport t = {pipe_exchange, 0, pipe_close};
+    static Transport t = {pipe_exchange, 0, pipe_close, NULL};
     return &t;
 }

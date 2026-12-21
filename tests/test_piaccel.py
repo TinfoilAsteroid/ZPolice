@@ -1325,6 +1325,8 @@ def test_c_compare():
         zp.note(line)
     turns = [x.split(":")[0] for x in pi.log if "fps" in x]
     zp.check(turns == ["Pi draws", "Pi's maths"], f"the log's turns {turns}")
+    zp.check(all("95% within" in x and "slowest" in x and "over 20" in x for x in pi.log if "fps)" in x),
+             "no spread of the frame times")
 
 
 def test_c_no_room():

@@ -37,6 +37,35 @@ static int spi_exchange(Transport *t, const uint8_t *tx, uint8_t *rx, size_t n)
     return 0;
 }
 
+#define BATCH_MAX 16
+/* several in one system call: chip select let go between them (cs_change) */
+static int spi_batch(Transport *t, const uint8_t *tx, const size_t *n, int count)
+{
+    Spi *s = (Spi *)t;
+    struct spi_ioc_transfer x[BATCH_MAX];
+    static uint8_t rx[MAX_TRANSFER];
+    size_t at = 0;
+    if (count <= BATCH_MAX && t->batch) {
+        memset(x, 0, sizeof x);
+        for (int k = 0; k < count; at += n[k++]) {
+            x[k].tx_buf = (unsigned long)(tx + at);
+            x[k].len = (uint32_t)n[k];
+            x[k].speed_hz = t->speed ? t->speed : s->hz;
+            x[k].bits_per_word = 8;
+            x[k].cs_change = k < count - 1;
+        }
+        if (ioctl(s->fd, SPI_IOC_MESSAGE(count), x) >= 0)
+            return 0;
+        fprintf(stderr, "spi: %d transfers at once: %s: one at a time from now on\n", count, strerror(errno));
+        t->batch = NULL;
+    }
+    at = 0;
+    for (int k = 0; k < count; at += n[k++])
+        if (spi_exchange(t, tx + at, rx, n[k]))
+            return -1;
+    return 0;
+}
+
 static void spi_close(Transport *t)
 {
     Spi *s = (Spi *)t;
@@ -63,6 +92,7 @@ Transport *spi_open(int bus, int device, uint32_t hz)
     Spi *s = calloc(1, sizeof *s);
     s->t.exchange = spi_exchange;
     s->t.close = spi_close;
+    s->t.batch = spi_batch;
     s->fd = fd;
     s->hz = hz;
     return &s->t;

@@ -25,6 +25,9 @@ typedef struct Transport {
     int (*exchange)(struct Transport *t, const uint8_t *tx, uint8_t *rx, size_t n);   /* 0: done */
     uint32_t speed;                      /* the clock for the next exchange (spi.c; 0: its own) */
     void (*close)(struct Transport *t);
+    /* count exchanges one after another, their bytes back not wanted: tx holds them end to end, n[] their lengths
+     * (NULL: none, one exchange at a time) */
+    int (*batch)(struct Transport *t, const uint8_t *tx, const size_t *n, int count);
 } Transport;
 
 Transport *spi_open(int bus, int device, uint32_t hz);   /* NULL on failure (a message on stderr) */
@@ -48,6 +51,9 @@ uint32_t page_address(unsigned page, unsigned offset);
 int dbg_version(PiDebug *d, int *version, int *caps);
 int dbg_read_sram(PiDebug *d, uint32_t addr, uint8_t *out, size_t n);
 int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
+/* writes kept (copied) to go together, in order, in as few system calls as they fit; then sent */
+int dbg_queue_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
+int dbg_flush(PiDebug *d);
 
 /* ---- the mailbox (mailbox.py, piaccel.asm) ---- */
 #define MAILBOX_PAGE 96
@@ -124,6 +130,7 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define MB_LIST 160
 #define MB_SIZE 0x2000
 #define MB_HEADER 160
+#define MB_POLL 32                       /* what most polls read: to FigsSeq */
 
 #define CMD_DRAW 0
 #define ST_READY 0
@@ -284,6 +291,7 @@ int encode_strips(const Frame *f, const Placed *placed, const Frame *b, int view
 /* P_WAITING: a frame worked out, waiting for the view to be ready to draw into; P_LINK: the transport failed */
 typedef enum { P_NO_GAME, P_ATTACHED, P_IDLE, P_DONE, P_ERROR, P_LINK, P_WAITING } PollResult;
 
+#define ST_MAX 500
 typedef struct {
     PiDebug *d;
     int fill;                            /* 1: draw the whole view into Layer 2 (--fill); 0: the list */
@@ -297,6 +305,9 @@ typedef struct {
     int have_seq, last_seq;
     int pending, pend_seq;               /* the buildings worked out, waiting for the figures (FigsSeq) */
     int have_map, map_ver;               /* the map copied (whole, at map_ver) */
+    int light, polls;                    /* 1: the last whole header held good: only MB_POLL bytes read; how many
+                                          * times running */
+    Header h;                            /* the pending frame's header */
     int have_cfg, cfg_seq;               /* the Next's settings taken up (at cfg_seq) */
     int quiet_frames;                    /* quiet: a line every so many frames all the same */
     int quiet;                           /* 1: no log of the frame times */
@@ -316,6 +327,7 @@ typedef struct {
     int list_room;                       /* the view's list at most, bytes (what's over: as pixels) */
     int st_n, st_gaps, st_skip, st_seq;
     double st_period, st_ms, st_maths, st_send, st_wait, st_figs, t_start, t_wait;
+    float st_gap[ST_MAX];                /* each frame's time, for how even they are */
     unsigned long st_rd, st_wr, st_sent, rd0, wr0;
     void (*log)(const char *text);
 } PiAccel;
