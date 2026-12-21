@@ -52,6 +52,11 @@ REQUIRED = [
               "it's stretched 8 times across"),
     ("FRM_V", "Viewport frame: the side edges (the right one mirrored), stretched "
               "4 times down"),
+    ("GSPR_CROSS", "Gunsight: a crosshair, centred on pixel (6, 6), HUD green ($1C, "
+                   "HUD_COL's colour)"),
+    ("RSPR_SEARCH", "Missile reticule, searching: a square, pixels 0 to 12, yellow "
+                    "($FD, BULLET_COL's colour); it flashes with RSPR_LOCK while locking"),
+    ("RSPR_LOCK", "Missile reticule, locked: the same square in red ($E4, LASER_COL's colour)"),
 ]
 REQUIRED_NAMES = [n for n, _ in REQUIRED]
 DESCRIPTIONS = dict(REQUIRED)

@@ -4,6 +4,27 @@ Completed items moved from TODO.md, under the same headings.
 
 ## Pi accelerator (2026-11-25)
 
+- (Done 2026-12-21, the rest of F7: the gap of unchanged pixels sent with a row's
+  changes, rather than another transfer, worked out by the Pi at the start from
+  what a transfer and a byte take (was a fixed 24 bytes); `--gap N` sets it.
+  docs/PIACCEL.md, "Steadier frames".)
+- (Done 2026-12-21, F4's sights and part B's F10, F11 and F14: about 44,700 T
+  (1.6 ms) less a frame in test_render's views, each pixel the same but for
+  the sights.
+  - **F4:** the gunsight's crosshairs and the missile reticule are hardware
+    sprites (`sight_spr`, hud_sprites.asm; patterns `GSPR_CROSS`,
+    `RSPR_SEARCH`, `RSPR_LOCK`), moved with the view's shake. Nothing is
+    drawn into the view for them, nor boxed for the Pi.
+  - **F10:** `zflags` once a frame (after the specials), checking each
+    record against its mark and redoing the marks only when one has changed
+    or been wiped.
+  - **F11:** `draw_gauges` draws only the rows that changed in the buffer it
+    draws into (`g_last`: each buffer's levels and colours; `g_reset` at each
+    level's start).
+  - **F14:** the four walkers' steps worked out once a frame (`zst_set`,
+    `zst_tab`); `zcalc_step` only adds a zombie's fraction.
+  - tests/test_sights.py and tests/test_part_b.py; test_render's reference
+    saved again (the only change: the crosshair's 16 pixels gone).)
 - (Done 2026-12-21, F5 and F7, measured on a real Next the same day: the Pi's
   maths only 26.2 -> 17.0 ms a frame (38 -> 59 fps), the Pi drawing 10.8 -> 10.0;
   within a turn 95% of frames within 3 ms of the mean, none over 20 ms with the

@@ -433,16 +433,11 @@ already has most of the gain, so the "2-3x from drawing front to back" under
 
 ### A. The Pi and the link (`hardware pi`)
 
-F1 to F3 and F6 are done, and F4's boxes: see DONE.md. **F1 on a real Next
+F1 to F7 are done (F5 and F7 measured, F4 the sights as sprites too): see DONE.md. **F1 on a real Next
 (2026-12-21): the Pi drawing 10.8 ms a frame (8.4-11.8), its maths only 26.2 ms
 (25.1-27.5), no errors**, so the Pi drawing stays the default (docs/PIACCEL.md).
 What's left:
 
-- [ ] **F4. The gunsight and the reticule as hardware sprites** (the rest of F4:
-  the Pi resends boxes now, not rows). It would save only the Z80's drawing,
-  ~3,600 T a frame (0.1 ms), and the sights would look a little different.
-- [ ] **The rest of F7: a longer `GAP`** (24 bytes), only used for rows too broken
-  up for the list. Small: F5 and F7 measured on a real Next 2026-12-21 (DONE.md).
 - [ ] **F8. A third Layer 2 buffer (not needed now: F1 found the link isn't the limit).**
   2 MB has room for 6 more pages (194-199 look free: check). The Pi sends the
   next view while the Next draws the figures on this one, so a frame takes the
@@ -490,23 +485,13 @@ These are small, safe changes. They matter most with the Pi, where the Next's
 own frame is short: % below is of the Pi-draws frame (~490K T), then of the
 frame without the Pi (~1.7M T).
 
-One catch: F10, F11, F14 and `part_update` run while the Pi is working. In a
+F10, F11 and F14 are done (2026-12-21, DONE.md). One catch: they and
+`part_update` run while the Pi is working. In a
 frame where the Next is waiting for the Pi they save nothing that shows; the
 wait just gets longer. They count in the Pi's-maths mode, without the Pi, and
 in the Pi-draws mode once F2-F4 have cut the wait. F12, F13 (in part) and F15
 come after the wait, so they always count.
 
-- [ ] **F10. `zflags` only when a marked cell changes** (zombie.asm). It clears
-  and sets every monster's mark in `city_map`, and runs twice a frame (after
-  `zombie_update` and again after `spec_update`): 32-34K T. Drop the first
-  call, and first compare each record's cell (+1, +3) and active bit with its
-  mark (+19, +20): redo the marks only if one differs. Check nothing in
-  `spec_update` reads the marks. *Gain:* ~28K T, 1 ms (6% / 1.6%).
-- [ ] **F11. `draw_gauges` draws only the rows that changed** (hud.asm). 48 rows
-  x 24 pixels every frame, 27.7K T, though the bars rarely move more than a
-  pixel or two. Keep the last levels *for each of the two buffers* (and the
-  speed bar's colour) and redraw between old and new; all of it after a level
-  starts or the panel is redrawn. *Gain:* ~24K T, 0.9 ms (5% / 1.4%).
 - [ ] **F12. Particles** (`draw_particles`, `bul_cam`, city2.asm): ~3,800 T
   each, ~24 alive while firing. In level flight skip the two height multiplies
   (cosP is 1, sinP 0: ~350 T each particle); use F13's multiplies; reject by
@@ -520,10 +505,6 @@ come after the wait, so they always count.
   patched in by `setup_frame`, no `PUSH AF` (one path for each sign), and 1.0
   / 0 patched to a straight copy / zero. Round as now (towards zero).
   *Gain:* 40-70 T a call: 11-26K T (3% / 1.3%).
-- [ ] **F14. A zombie's step worked out once for each type** (`zcalc_step`,
-  zombie.asm). The same `fs_mul` is redone for all 30-35 walkers (~18K T with
-  it) for only four speeds. Four words set once a frame; each zombie only adds
-  its own fraction. *Gain:* ~14K T, 0.5 ms (3% / 0.8%).
 - [ ] **F15. Find a cell's monsters without walking all the records**
   (`zombie_cell`: 48 records, ~4,300 T a cell, 9-21K T a frame). Copy the
   active ones' cell x into a page-aligned array in the zflags pass and search
@@ -606,11 +587,10 @@ with the Pi drawing, 26.2 with its maths; after F5 and F7: 10.0 and 17.0.
 
 ### Suggested order
 
-1. F10, F11 and F14: small and low risk, ~2.4 ms.
-2. If windows (F25) are wanted, F8 with them.
-3. F15, F16; F12 and F13 for the frames without a Pi.
-4. Without the Pi: F17, F18, F19, then F20-F24 as wanted.
-5. F8 and F9 only if the numbers still call for them.
+1. If windows (F25) are wanted, F8 with them.
+2. F15, F16; F12 and F13 for the frames without a Pi.
+3. Without the Pi: F17, F18, F19, then F20-F24 as wanted.
+4. F8 and F9 only if the numbers still call for them.
 
 Checks for each: tests/test_render.py (byte for byte), test_hardware.py,
 test_piaccel.py for part A (and the mailbox's version and layout, both

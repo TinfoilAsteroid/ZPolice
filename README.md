@@ -629,7 +629,8 @@ interrupt's ticks (`isr_ticks`). See docs/CTC.md for timers and TODO.md
     turning (`yaw_step`), climbing, strafe, the wreck's spin and fall;
     every round's path (`bullet_step`: `B_S` × fs, not the laser's beam);
     a missile's turn (`msl_turn`); the zombies', ghouls' and a lich's walk
-    (`zcalc_step`, an 8-bit fraction kept in +6); the reticule's moves.
+    (`zcalc_step`, an 8-bit fraction kept in +6; each type's step worked out
+    once a frame by `zst_set`); the reticule's moves.
     Helpers: `fs_mul` (a signed 16-bit × fs), `fs_amount` (a small amount,
     its fraction kept), `mul_88`, `per_frame` (÷ fs: the VTOL's velocity a
     frame, for a lich's aim).
@@ -1326,8 +1327,8 @@ CG L and LINKED CG R.
   a crosshair for each linked gun fitted, where its rounds are 50 m ahead:
   `LINK_SIGHT_DX` (5) pixels to its side of the view's centre and
   `GUN_SIGHT_DY` (1) below, then moved by its own aim assist (above). `gun_aim` sets `sight_mask`
-  (`SM_CENTRE`, `SM_LINK_L`, `SM_LINK_R`) and `draw_gunsight` (city2.asm)
-  draws one crosshair (`gs_cross`) per bit.
+  (`SM_CENTRE`, `SM_LINK_L`, `SM_LINK_R`) and `sight_spr` (hud_sprites.asm)
+  shows one crosshair sprite per bit.
 * Both share the 24 rounds in flight (`NBULLETS`) with every other gun, so
   two at once can find none free sooner.
 
@@ -1842,7 +1843,10 @@ transparent: the city map and the gauges.
   * **Why Layer 2:** the two halves of A need green, amber and black in one
     8×8 cell, which ULA attributes can't do. So the bars are drawn on Layer
     2 behind transparent ULA cells (attribute 0), like the city map.
-    `draw_gauges` writes the 48 rows into the back buffer every frame.
+    `draw_gauges` draws into the back buffer each frame only the rows that
+    changed there: it keeps each buffer's bar levels and colours (`g_last`),
+    so a bar that moved a pixel costs a row, not 48. `ula_init` (each
+    level's start) has every row drawn again (`g_reset`).
 * **Humans (hardware sprites):** a column of 16 × 16 sprites, one per
   human (sprite k for human k), 8 pixels in from the left edge of the
   320 × 256 sprite screen, over the border. Human 0 is at the bottom and
@@ -1968,6 +1972,19 @@ transparent: the city map and the gauges.
   * **Drawing:** each frame `compass_spr` places each mark within ±80 yaw
     units at x = 160 + 2 × (mark − yaw). `hud_sprites` does this with the
     human column, after the flip. Turning right moves the marks left.
+* **Gunsight and missile reticule (hardware sprites, `sight_spr`,
+  `hud_sprites.asm`):** drawn into Layer 2 until 2026-12-21. Now nothing is
+  drawn into the view, which saves the Z80 about 3,600 T a frame, and the
+  Pi nothing to draw again.
+  * **Crosshairs:** sprites 42–44 (`SIGHT_SPR0`: the centre one, then the
+    linked guns' left and right), pattern `GSPR_CROSS` (HUD green, arms 3–6
+    pixels out), centred on (`sight_ax`, `sight_ay`) and the others, those
+    not in `sight_mask` hidden.
+  * **Reticule:** sprite 45 (`RET_SPR`, over the crosshairs) while `ret_on`:
+    a 13 × 13 square, `RSPR_SEARCH` (yellow) searching, `RSPR_LOCK` (red)
+    locked, the two by turns while locking.
+  * **Shake:** they move with the view (`shk_x`, `shk_y`: the Layer 2
+    scroll `shake_tick` set).
 * **City map:** the right-hand 64×64 of the panel (columns 192–255) is a
   map of the whole 64×64-cell city, one pixel per cell, with north (+Z) at
   the top.
@@ -2012,8 +2029,9 @@ transparent: the city map and the gauges.
     puts it back to `shake_xy` at the end.
 
 ### Hardware sprites (`sprites.asm`, Layer 3)
-Support for the Next's 128 hardware sprites. Nothing in the game uses them
-yet.
+Support for the Next's 128 hardware sprites, used by the HUD: the humans,
+the compass, the viewport's frame, the gunsight and the missile reticule
+(`hud_sprites.asm`).
 * **Screen:** sprites are drawn above Layer 2 and the ULA (priority S U L).
   `sprites_init` also shows them over the border (NextReg `$15` bits 0 and
   1), so they can go anywhere on the 320 × 256 sprite screen.
@@ -2204,14 +2222,14 @@ of it. The game uses it for the VTOL's console (below).
 | `zpolice.asm` | resident main code at `$A000` (page 11, slot 5): the boot stub, start-up, main loop, per-frame setup, fixed-point maths, frame timing, shared variables and tables, stack. Includes the pages below. |
 | `memory_bank_defs.asm` | memory bank definitions, included by `zpolice.asm`: the MMU slots (`MMU_SLOT_n`), their NextRegs (`MMU_SLOT_n_REGISTER`, `$50`–`$57`) and addresses (`membank0`–`membank7`); what each slot is used for (`<use>_SLOT`, `<use>_MMU`, `<use>_ADDR`, e.g. `LOGIC_MMU` / `LOGIC_ADDR` for the game logic pages at `$C000`, `CODE_MMU` / `CODE_ADDR` for the core function pages at `$E000`); and the 8K pages (`PAGE_*`, `L2_BANK_A` / `_B`) |
 | `city.asm` | city page (`PAGE_CITY`, runs at `$E000`): the Layer 2 drawing (with `city2.asm`), its tables and variables |
-| `city2.asm` | second city page (`PAGE_CITY2`, page 34, runs at `$8000` in slot 4, over the ULA screen, beside the city page while the city is drawn): the street dots, bullets, rockets, particles, gunsight and the occlusion culling. See "Code pages" |
+| `city2.asm` | second city page (`PAGE_CITY2`, page 34, runs at `$8000` in slot 4, over the ULA screen, beside the city page while the city is drawn): the street dots, bullets, rockets, particles and the occlusion culling. See "Code pages" |
 | `hud.asm` | HUD page (`PAGE_HUD`, runs at `$E000`): all ULA (Layer 1) code, font and labels |
 | `zombie.asm` | zombie page (`PAGE_ZOMBIE`, stays mapped at `$2000`): zombie records, seeding, walking, the zombie marks in `city_map` (`zflags`), and projecting the figures (`fig_draw`; `spr_lod` and `spr_draw` in `city2.asm` draw them) |
 | `gengraphics.py` | builds the figures' graphics: `sprites/*.json` (the sprite editor's files) into `ZPDATA/SPRITES.ZPG`, and `gfx_ids.inc` (the `ANIM_*` purposes). Run by `build.bat` before `gentables.py` |
 | `sprites/` | the figures' sources: `palette.json` (their 32 colours) and one file per figure (`zombie`, `fast_zombie`, `ghoul`, `ghost`, `banshee`, `human`, `lich`.json). Edit with `tools/sprite_editor.py`. And `devil.json`, the final boss's (its own format checks: 64 x 128 frames, scaled by the game; first made by `tools/devilart.py`; edit by hand) |
 | `tools/spritefile.py` | the figure files' format, checks, scaling and packing (shared by the editor and `gengraphics.py`) |
 | `tools/sprite_editor.py` | the figure editor (tkinter) |
-| `sprites/hud.json` | the HUD's hardware sprites: the human status icons, compass marks and viewport frame. Edit with `tools/hud_sprite_editor.py` |
+| `sprites/hud.json` | the HUD's hardware sprites: the human status icons, compass marks, viewport frame, gunsight and missile reticule. Edit with `tools/hud_sprite_editor.py` |
 | `docs/MANUAL.txt` | the player's manual, copied into `release/`: keep it in step with the controls, weapons and `salvage_tab` |
 | `tools/make_release.py` | makes the `release/` folder (`build.bat release`) |
 | `tests/release_check.py` | checks the game in `release/` (`build.bat release`) |
@@ -2319,14 +2337,13 @@ $E000-$FFFF  core function page, swapped with NextReg $57 (CODE_MMU):
   2. runs `PAGE_PLAYER` and then `PAGE_WEAPONS` in slot 6. They test keys
      with `key_held` / `key_pressed`, which are still in slot 7.
   3. pages `PAGE_CITY` into slot 7, and `PAGE_CITY2` into slot 4 over
-     the ULA screen, for the clear, the dots, the city, the rounds and the
-     gunsight;
+     the ULA screen, for the clear, the dots, the city and the rounds;
   4. puts the ULA screen back in slot 4 and pages `PAGE_HUD` into slot 7,
      for the gauges, the map marker and the FPS text.
 * **The second city page (`city2.asm`):** the city code outgrew its 8K
   page. Part of it is now in `PAGE_CITY2`, assembled at `$8000` and
   mapped into slot 4 for step 3 only. That part is the street dots, the
-  bullets, rockets and particles, the gunsight and the occlusion culling,
+  bullets, rockets and particles and the occlusion culling,
   about 1.9K, with 6.3K left.
   * Nothing in step 3 uses the ULA screen. The video hardware shows it
     from bank 5 whatever the CPU has mapped, so it stays on screen.
@@ -3341,11 +3358,13 @@ so buildings in front of them hide them correctly.
   cell's `city_map` byte says zombies are there. Then the zombie records are
   searched for that cell (highest index first). So an empty street costs
   one bit test on the map byte `draw_cell` has already read.
-  * `zflags`, at the end of `zombie_update`, keeps the marks. First it takes
-    the mark off the cell each record last marked (+19, +20). Then it marks
-    the cell of each active zombie. Doing it in two passes means two zombies
-    in one cell keep the cell marked, and a zombie killed since the last
-    pass loses its mark. A zombie is drawn at
+  * `zflags`, once a frame at the end of `spec_update` (after the zombies
+    and the specials have moved), keeps the marks. Each record is checked
+    against the cell it last marked (+19, +20): one gone takes its mark off,
+    one moved takes it off the old cell and puts it on the new one, one
+    still there puts back a mark wiped since. Taking a mark off may take
+    another monster's off a shared cell, so then every active record's mark
+    is set again. Most frames only the check runs. A zombie is drawn at
   its cell's place in the back-to-front order, so nearer buildings
   overwrite it.
 * **Projection:** the zombie's feet are yaw and pitch rotated with the city

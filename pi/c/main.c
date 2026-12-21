@@ -12,7 +12,9 @@
  *     and pitch; --turn-frames: comparing (the Next's PI FILL at A/B), the frames drawn each way before the other;
  *     --quiet-frames: quiet, a line of the frame times every so many all the same;
  *     --no-tune: the CPU's clock and this program's priority left alone; --no-batch: one SPI transfer a system call;
- *     --list-room (for the tests): the bytes the view's list may have, what's over sent as pixels.
+ *     --list-room (for the tests): the bytes the view's list may have, what's over sent as pixels;
+ *     --gap N: with --fill, unchanged pixels up to N bytes between changes sent with them rather than starting
+ *     another transfer (by default worked out at the start from what a transfer and a byte take here).
  * ./piaccel --pipe
  *     For the tests: the transport over stdin / stdout (pipe.c), one poll for each "P" line read, its result
  *     written as "R result|frames|errors|ms|polygons|figures|redrawn"; log lines as "L <text>"; "Q" ends it. */
@@ -30,7 +32,7 @@
 
 #include "piaccel.h"
 
-static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips, no_delta, turn_frames, quiet_frames, list_room, no_tune, no_batch;
+static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips, no_delta, turn_frames, quiet_frames, list_room, gap, no_tune, no_batch;
 
 static void log_line(const char *text)
 {
@@ -92,6 +94,50 @@ static int try_batch(PiDebug *d)
     return 1;
 }
 
+static double clock_us(void)
+{
+#if defined(__linux__) && defined(CLOCK_MONOTONIC)
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+#else
+    return clock() * 1e6 / CLOCKS_PER_SEC;    /* (the tests' build: never timed) */
+#endif
+}
+
+/* The gap worth sending rather than starting another transfer: what one costs over its bytes, in bytes.  Timed as
+ * the view's pixels go (dbg_queue_sram, 16 to a flush): 16 writes of 1 byte, then of 1 + EXTRA, each the quickest
+ * of a few tries, into the mailbox's list (unused until a frame's DoneSeq says it's there).  GAP_DEFAULT if the
+ * times make no sense. */
+static int measure_gap(PiDebug *d)
+{
+    enum { N = 16, EXTRA = 128, TRIES = 8 };
+    static uint8_t zero[1 + EXTRA];
+    uint32_t at = page_address(MAILBOX_PAGE, MB_LIST);
+    double best[2] = {1e9, 1e9};
+    for (int t = 0; t < TRIES; t++)
+        for (int s = 0; s < 2; s++) {
+            size_t len = s ? 1 + EXTRA : 1;
+            double t0 = clock_us();
+            for (int k = 0; k < N; k++)
+                if (dbg_queue_sram(d, at + (uint32_t)(k * len), zero, len))
+                    return GAP_DEFAULT;
+            if (dbg_flush(d))
+                return GAP_DEFAULT;
+            double us = clock_us() - t0;
+            if (us < best[s])
+                best[s] = us;
+        }
+    double byte = (best[1] - best[0]) / (N * EXTRA), each = best[0] / N - 7 * byte;
+    int g = byte > 0 && each > 0 ? (int)(each / byte + 0.5) : GAP_DEFAULT;
+    if (g < GAP_MIN)
+        g = GAP_MIN;
+    if (g > GAP_MAX)
+        g = GAP_MAX;
+    fprintf(stderr, "the gap sent over: %d bytes (a transfer %.1f us, a byte %.2f us)\n", g, each, byte);
+    return g;
+}
+
 static int run_pipe(void)
 {
     PiDebug d = {pipe_open(), 0, 0, 0, 0, 0, 0};
@@ -111,6 +157,8 @@ static int run_pipe(void)
         a.quiet_frames = quiet_frames;
     if (list_room > 0 && list_room < a.list_room)
         a.list_room = list_room;
+    if (gap > 0)
+        a.gap = gap;
     char line[64];
     while (fgets(line, sizeof line, stdin)) {
         if (line[0] == 'Q')
@@ -148,6 +196,8 @@ int main(int argc, char **argv)
             quiet_frames = atoi(argv[++k]);
         else if (!strcmp(argv[k], "--list-room") && k + 1 < argc)
             list_room = atoi(argv[++k]);
+        else if (!strcmp(argv[k], "--gap") && k + 1 < argc)
+            gap = atoi(argv[++k]);
         else if (!strcmp(argv[k], "--quiet"))
             quiet = 1;
         else if (!strcmp(argv[k], "--no-tune"))
@@ -175,7 +225,7 @@ int main(int argc, char **argv)
         else {
             fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--no-strips] [--no-delta] [--fill] [--grey-roofs] "
                     "[--true-roofs] [--z80-trig] [--turn-frames N] [--quiet-frames N] [--list-room N] "
-                    "[--no-tune] [--no-batch] [--pipe]\n", argv[0]);
+                    "[--gap N] [--no-tune] [--no-batch] [--pipe]\n", argv[0]);
             return 2;
         }
     }
@@ -234,6 +284,7 @@ int main(int argc, char **argv)
         t->batch = NULL;
     if (!try_batch(&d))
         return 1;
+    a.gap = gap > 0 ? gap : measure_gap(&d);
     PollResult last = P_LINK;
     int still = 0;                       /* polls running with nothing to do */
     for (;;) {

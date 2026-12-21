@@ -111,6 +111,7 @@ ula_palette:
         ret
 
 ula_init:                               ; (the fills by DMA: layer2_cls.asm)
+        call g_reset                    ; (the gauges all drawn again)
         ld hl,ULA_BMP
         ld bc,$1800
         xor a
@@ -1298,10 +1299,79 @@ draw_gauges:
         call bld_height                 ; HL = height of this tile
         call g_px
         ld (g_gnd),a
-        ld c,0                          ; row from the top
-.row:   ld a,c
-        add a,GAUGE_TOP
-        ld b,a
+        ld hl,g_last                    ; what this buffer has: its 8 bytes
+        ld a,(seg_base)
+        cp PAGE_L2_A
+        jr z,.buf
+        ld l,low (g_last+GB_REC)
+.buf:   ld (gb_p),hl
+        ld a,SPD_GCOL*8                 ; speed
+        ld (gb_x),a
+        ld a,8
+        ld (gb_w),a
+        ld a,(g_spdc)
+        ld c,a
+        ld a,(g_spd)
+        call gb_bar
+        ld a,ALT_GCOL*8                 ; altitude
+        ld (gb_x),a
+        ld a,4
+        ld (gb_w),a
+        ld c,HUD_COL
+        ld a,(g_alt)
+        call gb_bar
+        ld a,ALT_GCOL*8+4               ; the ground under the craft
+        ld (gb_x),a
+        ld c,GAUGE_AMBER
+        ld a,(g_gnd)
+        call gb_bar
+        ld a,BST_GCOL*8                 ; the booster's fuel
+        ld (gb_x),a
+        ld a,8
+        ld (gb_w),a
+        ld c,HUD_COL
+        ld a,(g_fuel)
+        ; fall through
+
+; A bar: level A (pixels from the bottom, 0..GAUGE_H) in colour C, at x gb_x,
+; gb_w wide, over what's in the buffer: gb_p -> its level and colour there,
+; set to these, gb_p on past them.  Only the rows between the two levels
+; are drawn; all of them up to the new level too if the colour has changed.
+gb_bar:
+        ld hl,(gb_p)
+        ld e,(hl)                       ; E = the old level
+        ld (hl),a
+        inc l
+        ld d,a                          ; D = the new
+        ld a,(hl)
+        ld (hl),c
+        inc l
+        ld (gb_p),hl
+        cp c
+        ld a,c
+        ld (gb_col),a
+        jr z,.lv
+        push de                         ; another colour: rows 1..new first
+        ld e,0
+        call gb_rows
+        pop de
+.lv:    ; fall through
+
+; Rows of level min(D, E) + 1 .. max(D, E): colour gb_col up to level D,
+; MAP_BG above it
+gb_rows:
+        ld a,d
+        cp e
+        ret z
+        jr nc,.up
+        ld b,e                          ; lower: B = the highest row's level,
+        ld e,d                          ; E = the lowest's - 1
+        jr .row
+.up:    ld b,d                          ; higher (E already the lowest - 1)
+.row:   push de
+        ld a,GAUGE_TOP+GAUGE_H          ; its row: GAUGE_TOP + GAUGE_H - level
+        sub b
+        ld c,a
         rlca
         rlca
         rlca
@@ -1310,55 +1380,40 @@ draw_gauges:
         ld a,(seg_base)                 ; (the back buffer)
         add a,e
         nextreg L2SEC_MMU,a
-        ld a,b
+        ld a,c
         and 31
         ld h,a
-        ld l,SPD_GCOL*8
-        ld a,GAUGE_H
-        sub c
-        ld b,a                          ; this row's level: GAUGE_H..1
-        ld a,(g_spd)                    ; speed: filled up to its level?
+        ld a,(gb_x)
+        ld l,a
+        ld a,d                          ; filled (level <= D) or empty
         cp b
-        ld a,(g_spdc)
-        jr nc,.s
-        ld a,MAP_BG                     ; empty: black
-.s:     REPT 8
-        ld (hl),a
-        inc l
-        ENDR
-        ld l,ALT_GCOL*8
-        ld a,(g_alt)
-        cp b
-        ld a,HUD_COL
-        jr nc,.a
+        ld a,(gb_col)
+        jr nc,.c
         ld a,MAP_BG
-.a:     REPT 4
-        ld (hl),a
+.c:     ld e,a
+        ld a,(gb_w)
+        ld c,a
+.px:    ld (hl),e
         inc l
-        ENDR
-        ld a,(g_gnd)
-        cp b
-        ld a,GAUGE_AMBER
-        jr nc,.g
-        ld a,MAP_BG
-.g:     REPT 4
-        ld (hl),a
-        inc l
-        ENDR
-        ld l,BST_GCOL*8                 ; the booster's fuel
-        ld a,(g_fuel)
-        cp b
-        ld a,HUD_COL
-        jr nc,.f
-        ld a,MAP_BG
-.f:     REPT 8
-        ld (hl),a
-        inc l
-        ENDR
-        inc c
-        ld a,c
-        cp GAUGE_H
+        dec c
+        jr nz,.px
+        pop de
+        dec b
+        ld a,b
+        cp e
         jr nz,.row
+        ret
+
+; The gauges as nothing drawn in either buffer: all of them drawn next time
+; (ula_init: each level's start)
+g_reset:
+        ld hl,g_last
+        ld b,2*GB_REC/2
+.lp:    ld (hl),GAUGE_H                 ; full, in no colour: all its rows
+        inc l
+        ld (hl),$FF
+        inc l
+        djnz .lp
         ret
 
 ; HL = height (world units) -> A = HL / 4, at most GAUGE_H
@@ -1418,6 +1473,14 @@ g_spdc:     db 0                        ;   and the speed bar's colour
 g_alt:      db 0
 g_gnd:      db 0
 g_fuel:     db 0
+gb_p:       dw 0                        ; gb_bar: -> the buffer's last levels,
+gb_x:       db 0                        ;   the bar's x,
+gb_w:       db 0                        ;   its width,
+gb_col:     db 0                        ;   its colour
+GB_REC      equ 8                       ; g_last: each buffer's 4 bars (speed,
+        ALIGN 16                        ; altitude, ground, fuel): level and
+g_last:     ds 2*GB_REC, $FF            ; colour as drawn, PAGE_L2_A's then B's
+        ASSERT high g_last == high (g_last+2*GB_REC-1)
 
 ; 8x8 glyphs: digits 0-9, then F, P, S, space
 GLYPH_F     equ 10

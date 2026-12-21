@@ -128,6 +128,9 @@ int dbg_flush(PiDebug *d);
 #define PIR_BOMB 2
 #define PIR_FIREBALL 3
 #define MB_LIST 160
+#define GAP_DEFAULT 24                   /* a gap of unchanged pixels sent too, not a new transfer: bytes */
+#define GAP_MIN 8
+#define GAP_MAX 512
 #define MB_SIZE 0x2000
 #define MB_HEADER 160
 #define MB_POLL 32                       /* what most polls read: to FigsSeq */
@@ -325,6 +328,8 @@ typedef struct {
      * only by turns */
     int compare, turn, turn_frames;
     int list_room;                       /* the view's list at most, bytes (what's over: as pixels) */
+    int gap;                             /* --fill: pixels as they are sent over gaps this short (GAP_DEFAULT, or
+                                          * as main.c measured a transfer's cost; --gap) */
     int st_n, st_gaps, st_skip, st_seq;
     double st_period, st_ms, st_maths, st_send, st_wait, st_figs, t_start, t_wait;
     float st_gap[ST_MAX];                /* each frame's time, for how even they are */

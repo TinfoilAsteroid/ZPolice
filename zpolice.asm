@@ -1317,8 +1317,8 @@ main_loop:
     ENDIF
         call draw_bolt                  ; the devil's lightning (city2.asm)
         call draw_storm                 ; and the storm after its death
-        call draw_gunsight
-        call draw_reticule              ; the missile lock (city2.asm)
+                                        ; (the gunsight and the reticule:
+                                        ; sprites, hud_sprites.asm)
     IFDEF PI_ACCEL
         call pi_end                     ; (what was drawn over the Pi's view)
     ENDIF
@@ -1568,9 +1568,11 @@ shake_tick:
 .t:     add a,a
         add hl,a
         ld a,(hl)
-        nextreg $16,a                   ; Layer 2 scroll X
+        ld (shk_x),a                    ; (the sights' sprites with it:
+        nextreg $16,a                   ; sight_spr) Layer 2 scroll X
         inc hl
         ld a,(hl)
+        ld (shk_y),a
         nextreg $17,a                   ; Layer 2 scroll Y
         ret
 
@@ -1767,6 +1769,8 @@ shake_off:
         ld (shake_tab),hl
         xor a
         ld (shake_t),a
+        ld (shk_x),a
+        ld (shk_y),a
         nextreg $16,0
         nextreg $17,0
         ret
@@ -1791,6 +1795,8 @@ clk_test:   db 0                        ; tests: frames of CLK_TEST_DT ticks
     ENDIF
 shake_tab:  dw shake_xy                 ; the table shake_tick uses
 shake_t:    db 0                        ; frames of shake left (0: none)
+shk_x:      db 0                        ; Layer 2's scroll x and y as set
+shk_y:      db 0                        ;   (the sights' sprites follow it)
 gfx_ok:     db 0                        ; 1: the figures' graphics are loaded
 gfx_pages:  db 0                        ;   in this many pages (gfx_load),
 gfx_keep:   db 0                        ;   the kept figures' in those before
@@ -2909,9 +2915,7 @@ sight_lx:   db 128-LINK_SIGHT_DX        ; the linked chain guns' crosshairs:
 sight_ly:   db VIEW_CY+GUN_SIGHT_DY     ;   left (x, y) and right, where their
 sight_rx:   db 128+LINK_SIGHT_DX        ;   aim assist turns their rounds
 sight_ry:   db VIEW_CY+GUN_SIGHT_DY     ;   (aim_probe; gun_aim: without it)
-sight_x:       db 128                      ; draw_gunsight: a crosshair's centre
-gs_row:     db VIEW_CY                  ;   and row
-; The missile lock (lock_update, weapons.asm; drawn by draw_reticule)
+; The missile lock (lock_update, weapons.asm; shown by sight_spr)
 ret_on:     db 0                        ; 1: the reticule is shown
 ret_x:      db 128                      ;   its centre (view pixels)
 ret_y:      db VIEW_CY

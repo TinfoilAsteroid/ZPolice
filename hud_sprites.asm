@@ -1,11 +1,13 @@
 ;==============================================================================
 ; Z-POLICE - HUD sprites (in the sprites page, PAGE_SPRITES, at $E000 in slot
 ; 7): the human status column and the compass bar, as hardware sprites on
-; the 320 x 256 sprite screen.  hud_sprites sets both and sends the sprite
-; table to the hardware; main_loop calls it once a frame, after the flip.
+; the 320 x 256 sprite screen, and the gunsight and the missile reticule over
+; the view.  hud_sprites sets them and sends the sprite table to the
+; hardware; main_loop calls it once a frame, after the flip.
 ;
 ; Sprites used: 0..HUMAN_MAX-1 the humans, CSPR_SPR0.. the compass bar's
-; marks, CSPR_PTR_SPR its pointer, FRM_SPR0.. the viewport's frame.
+; marks, CSPR_PTR_SPR its pointer, FRM_SPR0.. the viewport's frame,
+; SIGHT_SPR0.. the crosshairs, RET_SPR the reticule (on top of them).
 ;==============================================================================
 
 hud_sprites:
@@ -14,6 +16,7 @@ hud_sprites:
         call z,frame_spr
         call hum_hud
         call compass_spr
+        call sight_spr
         jp spr_update
 
 ;------------------------------------------------------------------------------
@@ -62,7 +65,7 @@ frame_tab:                                      ; (the corners placed 1 pixel
         db FRM_V, SPRF_XMIRROR, 0, FRM_X4
 frame_tab_end:
 FRM_COUNT       equ (frame_tab_end-frame_tab)/FRM_REC
-        ASSERT FRM_SPR0+FRM_COUNT == SPR_COUNT
+        ASSERT RET_SPR+1 == SPR_COUNT
 
 frame_spr:
         ld a,1
@@ -261,6 +264,115 @@ hum_hud:
         jr nz,.lp
         ret
 
+;------------------------------------------------------------------------------
+; The gunsight and the missile reticule, over the view (they were drawn into
+; Layer 2, by draw_gunsight and draw_reticule, until 2026-12-21).  The
+; crosshairs in sight_mask (gun_aim, weapons.asm): the centre one at
+; (sight_ax, sight_ay), the linked chain guns' at (sight_lx, sight_ly) and
+; (sight_rx, sight_ry), each GSPR_CROSS centred there.  The reticule while
+; ret_on: RSPR_SEARCH (yellow) at (ret_x, ret_y) searching, RSPR_LOCK (red)
+; locked, the two by turns (4 frames each, lock_t) while locking.  All moved
+; with the view while it shakes (shk_x, shk_y: Layer 2's scroll).
+;------------------------------------------------------------------------------
+SIGHT_SPR0      equ FRM_SPR0+FRM_COUNT  ; the crosshairs' sprites: centre,
+                                    ;   linked left, linked right
+RET_SPR         equ SIGHT_SPR0+3    ; the reticule's
+GS_CX           equ 6               ; GSPR_CROSS's centre pixel, both ways
+RS_CX           equ RET_HALF        ; the reticule's, both ways
+        ASSERT RET_HALF == 6            ; (the patterns: 13 x 13)
+        ASSERT SM_CENTRE == 1 && SM_LINK_L == 2 && SM_LINK_R == 4
+
+sight_spr:
+        ld a,(shk_x)                    ; the view's shake: what's at Layer 2
+        neg                             ; x shows at x - scroll x (signed)
+        ld (ss_dx),a
+        ld a,(shk_y)                    ; and y (scroll y counts to 192)
+        cp 96
+        jr c,.y
+        sub 192
+.y:     neg
+        ld (ss_dy),a
+        ld a,(sight_mask)
+        ld (ss_mask),a
+        ld a,SIGHT_SPR0
+        ld hl,sight_ax
+        call .one
+        ld a,SIGHT_SPR0+1
+        ld hl,sight_lx
+        call .one
+        ld a,SIGHT_SPR0+2
+        ld hl,sight_rx
+        call .one
+        ld a,(ret_on)                   ; the reticule
+        or a
+        ld a,RET_SPR
+        jp z,spr_hide
+        ld a,(lock_state)
+        cp 2
+        ld b,RSPR_LOCK                  ; locked
+        jr z,.pat
+        or a
+        ld b,RSPR_SEARCH                ; searching
+        jr z,.pat
+        ld a,(lock_t)                   ; locking: flashing
+        and 4
+        jr z,.pat
+        ld b,RSPR_LOCK
+.pat:   ld a,(ret_x)
+        ld c,a
+        ld a,(ret_y)
+        ld e,a
+        ld a,RET_SPR
+        ld d,RS_CX
+        jr ss_put
+; Sprite A: the next crosshair, at (HL), (HL+1), if its bit in ss_mask
+.one:   push hl
+        ld hl,ss_mask
+        srl (hl)
+        pop hl
+        jp nc,spr_hide
+        ld c,(hl)
+        inc hl
+        ld e,(hl)
+        ld b,GSPR_CROSS
+        ld d,GS_CX
+        ; fall through
+
+; Sprite A, pattern B, centred on view pixel (C, E), its centre pixel D in
+; from its top left; the shake added.  (An x near the view's edge goes into
+; the border: that's 9 bits.)
+ss_put:
+        push af
+        ld a,b
+        ld (ss_pat),a
+        ld a,(ss_dy)                    ; y = E + the shake + 32 - D
+        add a,SPR_SCREEN_Y
+        sub d
+        add a,e
+        ld e,a
+        ld a,(ss_dx)                    ; x = C + the shake + 32 - D, 9 bits
+        add a,SPR_SCREEN_X
+        sub d
+        ld l,a
+        rla                             ; (signed: its sign over H)
+        sbc a,a
+        ld h,a
+        ld b,0
+        add hl,bc
+        ld b,h
+        ld c,l
+        ld d,0
+        ld a,(ss_pat)
+        ld h,a
+        ld l,0
+        pop af
+        jp spr_set
+        ASSERT SPR_SCREEN_Y+VIEW_H < 256
+
+ss_dx:      db 0                        ; sight_spr: the shake, x and y,
+ss_dy:      db 0
+ss_mask:    db 0                        ;   the crosshairs still to set,
+ss_pat:     db 0                        ;   the pattern
 
 cs_spr:     db 0                        ; compass_spr: the next mark's sprite
 frm_on:     db 0                        ; 1: the frame's sprites are set

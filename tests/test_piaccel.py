@@ -1331,7 +1331,8 @@ def test_c_compare():
 
 def test_c_no_room():
     """What doesn't fit: the view's list too short for its changes (--list-room: they go as pixels), and more lines
-    drawn over the view than the mailbox has boxes for (the whole view drawn again): the same pictures"""
+    drawn over the view than the mailbox has boxes for (the whole view drawn again): the same pictures.  (A line is
+    drawn over each view, at pi_end, as the gunsight was before it became a sprite.)"""
     if not have_sjasm():
         return
     if not build_c():
@@ -1340,9 +1341,30 @@ def test_c_no_room():
 
     def run(scene, *args):
         return with_build(NEX, SYM, lambda: played_run(scene, ["--z80-trig", "--true-roofs", *args]))
+
+    def lined(camera):
+        def cam(cpu, k):
+            camera(cpu, k)
+            if k == 0:
+                step, inside = cpu.stepi, [False]
+
+                def stepi():
+                    if cpu.pc == zp.sym["pi_end"]:
+                        inside[0] = not inside[0]
+                        if inside[0]:           # draw_line (L, H to E, D), back here after
+                            cpu.wr(zp.sym["line_col"], zp.sym["HUD_COL"])
+                            cpu.r[5], cpu.r[4], cpu.r[3], cpu.r[2] = 122, 65, 125, 65
+                            cpu.push(cpu.pc)
+                            cpu.pc = zp.sym["draw_line"]
+                    step()
+                cpu.stepi = stepi
+        return cam
     scene = SCENES[0]
+    scene = (*scene[:3], lined(scene[3]), scene[4])
     maths, short = run(scene), run(scene, "--fill", "--list-room", "100")
     zp.check(short[0] == maths[0], "with no room in the list the pictures differ")
+    wide = run(scene, "--fill", "--list-room", "100", "--gap", "400")       # (gaps' pixels sent: the buffer's own)
+    zp.check(wide[0] == maths[0], "with --gap 400 the pictures differ")
 
     def last_box(cpu, k):                       # the next line's box in the last place but one
         camera(cpu, k)

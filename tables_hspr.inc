@@ -18,8 +18,11 @@ FRM_CRN_P       equ 12
 FRM_CRN_S       equ 13
 FRM_H           equ 14
 FRM_V           equ 15
+GSPR_CROSS      equ 16
+RSPR_SEARCH     equ 17
+RSPR_LOCK       equ 18
 HSPR_COUNT      equ 4      ; the human status ones
-SPRB0_PATTERNS  equ 16     ; all of bank 0's
+SPRB0_PATTERNS  equ 19     ; all of bank 0's
 hspr_patterns:
 ; HSPR_FIELD
         db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
@@ -293,3 +296,54 @@ hspr_patterns:
         db $6D,$B6,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
         db $6D,$B6,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
         db $6D,$B6,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+; GSPR_CROSS
+        db $E3,$E3,$E3,$E3,$E3,$E3,$1C,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$1C,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$1C,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$1C,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $1C,$1C,$1C,$1C,$E3,$E3,$E3,$E3,$E3,$1C,$1C,$1C,$1C,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$1C,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$1C,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$1C,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$1C,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+; RSPR_SEARCH
+        db $FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$E3,$E3,$E3
+        db $FD,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$FD,$E3,$E3,$E3
+        db $FD,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$FD,$E3,$E3,$E3
+        db $FD,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$FD,$E3,$E3,$E3
+        db $FD,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$FD,$E3,$E3,$E3
+        db $FD,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$FD,$E3,$E3,$E3
+        db $FD,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$FD,$E3,$E3,$E3
+        db $FD,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$FD,$E3,$E3,$E3
+        db $FD,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$FD,$E3,$E3,$E3
+        db $FD,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$FD,$E3,$E3,$E3
+        db $FD,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$FD,$E3,$E3,$E3
+        db $FD,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$FD,$E3,$E3,$E3
+        db $FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$FD,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+; RSPR_LOCK
+        db $E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E3,$E3,$E3
+        db $E4,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E4,$E3,$E3,$E3
+        db $E4,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E4,$E3,$E3,$E3
+        db $E4,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E4,$E3,$E3,$E3
+        db $E4,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E4,$E3,$E3,$E3
+        db $E4,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E4,$E3,$E3,$E3
+        db $E4,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E4,$E3,$E3,$E3
+        db $E4,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E4,$E3,$E3,$E3
+        db $E4,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E4,$E3,$E3,$E3
+        db $E4,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E4,$E3,$E3,$E3
+        db $E4,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E4,$E3,$E3,$E3
+        db $E4,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E4,$E3,$E3,$E3
+        db $E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E4,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3
+        db $E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3,$E3

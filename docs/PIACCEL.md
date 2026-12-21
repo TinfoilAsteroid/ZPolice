@@ -261,6 +261,25 @@ PI FILL A/B on a real Next, 27 turns with the Pi drawing and 26 with its maths, 
   - Writes go together in one system call (`dbg_queue_sram`, `dbg_flush`; `SPI_IOC_MESSAGE(n)` with `cs_change`): the list with the frame's end, the view's pixels with its list. Tried once at the start and read back; if it's not right, one at a time (`--no-batch`: always).
   - `SCHED_FIFO` priority 10 and the CPU's governor on `performance` until the Pi restarts (`--no-tune`: neither). The log says if either is refused.
   - The view is compared with its copy 4 bytes at a time.
+  - **The gap** (the rest of F7, 2026-12-21): rows too broken up for the list go as pixels, and unchanged pixels
+    between two changes are sent with them when that's cheaper than another transfer (they're the buffer's own, so
+    nothing changes). It was a fixed 24 bytes. Now the Pi works it out at the start: 16 writes of 1 byte, then of
+    129, as the view's go (together), the quickest of 8 tries each; the gap is a transfer's own cost over a byte's,
+    8 to 512. The log says `the gap sent over: N bytes (a transfer X us, a byte Y us)`; `--gap N` sets it.
+
+### After the sights as sprites, F10, F11, F14 and the measured gap (real Next, 2026-12-21)
+
+| The Next's whole frame | After F5 and F7 | Now |
+|---|---|---|
+| Pi draws, PI FILL A/B turns | 10.0 ms (27 turns, 7.5-13.2) | 9.1 ms (8 turns, 7.1-10.8) |
+| Pi draws, played (500-frame blocks) | 6.8, 7.3 ms (2 blocks) | 9.1 ms (36 blocks, 7.5-11.2) |
+| Pi's maths, A/B turns | 17.0 ms (26 turns, 14.2-21.3) | 14.5 ms (7 turns, 13.1-16.6) |
+| Frames over 20 ms | none drawing; 218 of 2,470 with the maths | 1 of 20,455 (one of 37.8 ms), none with the maths |
+
+- 0 errors and 0 frames missed. The comparison was short (8 turns) and the scenes differ, so the percentages (the maths ~15% faster, the drawing ~9%) are rough; the emulator gave 1.6 ms.
+- Within a turn 95% of frames still within about 2 ms of the mean; the 500-frame blocks spread 2-4 ms, more scenes in each.
+- The gap measured: 11 bytes (a transfer 17.0 us, a byte 1.53 us: the writes nearer 5 MHz than 11 on the wire). Too small a saving to show.
+- The Pi 4.0-5.9 ms a frame, waiting 0.3: the Next is still the limit.
 
 ### Strips and the dots from the Pi (from 2026-12-03)
 

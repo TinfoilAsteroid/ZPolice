@@ -45,6 +45,7 @@ void accel_init(PiAccel *a, PiDebug *d, void (*log)(const char *))
     a->turn_frames = TURN_FRAMES;
     a->quiet_frames = QUIET_FRAMES;
     a->list_room = MB_LIST_MAX - MB_LIST - LIST2_ROOM;
+    a->gap = GAP_DEFAULT;
 }
 
 const char *poll_name(PollResult r)
@@ -327,9 +328,8 @@ static int read_dirty(PiAccel *a, const Header *h)
     return 0;
 }
 
-#define GAP 24                           /* a run's gap this short sent too (fewer transfers) */
-
-/* the marked rows' changes (need) as pixels, in runs merged over short gaps; 0, or -4 */
+/* the marked rows' changes (need) as pixels, in runs merged over gaps up to a->gap bytes (cheaper than another
+ * transfer; their pixels are the buffer's already, so sending them changes nothing); 0, or -4 */
 static int send_rows(PiAccel *a, uint32_t base, const uint8_t *need, const uint8_t *rows, int view_h, size_t *sent)
 {
     for (int y = 0; y < view_h; y++) {
@@ -345,7 +345,7 @@ static int send_rows(PiAccel *a, uint32_t base, const uint8_t *need, const uint8
                 continue;
             }
             size_t s0 = i, e = i;
-            for (; i < n && i - e <= GAP; i++)   /* to the last change within GAP of the one before */
+            for (; i < n && i - e <= (size_t)a->gap; i++)   /* to the last change within gap of the one before */
                 if (need[i])
                     e = i;
             e++;

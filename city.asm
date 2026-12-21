@@ -3,7 +3,7 @@
 ;
 ; All Layer 2 drawing: back-to-front city traversal, building transform,
 ; culling and shading, 3D clipping, projection, polygon fill, lines, the
-; viewport clear, ground dots and the gunsight.  Paged in by main_loop with
+; viewport clear and ground dots.  Paged in by main_loop with
 ; nextreg CODE_MMU,PAGE_CITY.  Shared variables and tables live in zpolice.asm.
 ;==============================================================================
 

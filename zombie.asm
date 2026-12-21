@@ -427,6 +427,7 @@ zombie_update:
         jr c,.di
         xor a
 .di:    ld (zdec_i),a
+        call zst_set                    ; the walkers' steps this frame
         ld ix,zombies                   ; the zombies, and ghouls in the
         ld b,NMON                       ; special records
 .mv:    push bc
@@ -442,43 +443,88 @@ zombie_update:
         ld de,ZREC
         add ix,de
         djnz .mv
-        ; fall through
+        ret                             ; (the cells marked by spec_update's
+                                        ; zflags, after the specials move)
 
-; Mark the zombies' cells in city_map (CELL_ZOMBIE, bit 7): first take the
-; mark off every record's marked cell (+19, +20), then mark the cell of each
-; active zombie and remember it.  Two passes, so two zombies sharing a cell
-; keep it marked, and one killed since the last pass loses its mark.
+; Mark the monsters' cells in city_map (CELL_ZOMBIE, bit 7), each record's
+; marked cell kept in +19, +20 ($FF: none).  Once a frame, after the
+; specials (spec_update), and when monsters are placed.  Most frames nothing
+; changes, so each record is checked against its mark first: one gone takes
+; its mark off, one moved takes it off its old cell and puts it on its new
+; one, one still there puts back a mark wiped since (a cell's byte written
+; whole).  Taking a mark off may take another monster's off the same cell,
+; so then every active record's mark is set again.  (Nothing reads the
+; marks between zombie_update and here: the specials mask CELL_CODE.)
 zflags:
+        xor a
+        ld (zf_off),a
         ld ix,zombies
         ld b,NMON
-.clr:   ld a,(ix+19)
-        cp GRID
-        jr nc,.cn                       ; none marked
-        ld l,(ix+20)
-        ld h,0
-        ROWOFS
-        add hl,a
-        ld de,city_map
-        add hl,de
-        res CELL_ZOMBIE_B,(hl)
+.chk:   ld a,(ix+19)
+        bit 0,(ix+10)
+        jr z,.gone
+        cp (ix+1)
+        jr nz,.moved
+        ld a,(ix+20)
+        cp (ix+3)
+        jr nz,.moved
+        call zf_ptr                     ; the same cell: its mark on (again)
+        set CELL_ZOMBIE_B,(hl)
+        jr .nx
+.gone:  cp GRID
+        jr nc,.nx                       ; none marked
+        call zf_off1
         ld (ix+19),$FF
-.cn:    ld de,ZREC
-        add ix,de
-        djnz .clr
-        ld ix,zombies
-        ld b,NMON
-.set:   bit 0,(ix+10)
-        jr z,.sn                        ; gone: no mark
-        call zmap_ptr
+        jr .nx
+.moved: ld a,(ix+19)
+        cp GRID
+        call c,zf_off1                  ; off the old cell, if any
+        call zmap_ptr                   ; on the new one
         set CELL_ZOMBIE_B,(hl)
         ld a,(ix+1)
         ld (ix+19),a
         ld a,(ix+3)
         ld (ix+20),a
+.nx:    ld de,ZREC
+        add ix,de
+        djnz .chk
+        ld a,(zf_off)
+        or a
+        ret z
+        ld ix,zombies                   ; a mark taken off: all on again
+        ld b,NMON
+.set:   bit 0,(ix+10)
+        jr z,.sn
+        call zf_ptr
+        set CELL_ZOMBIE_B,(hl)
 .sn:    ld de,ZREC
         add ix,de
         djnz .set
         ret
+
+; The mark off record IX's marked cell (+19, +20)
+zf_off1:
+        call zf_ptr
+        res CELL_ZOMBIE_B,(hl)
+        ld a,1
+        ld (zf_off),a
+        ret
+
+; HL -> city_map at record IX's marked cell: x (+19) and row (+20), GRID 64
+zf_ptr:
+        ld a,(ix+20)
+        rrca
+        rrca
+        ld h,a
+        and $C0
+        or (ix+19)
+        ld l,a
+        ld a,h
+        and $3F
+        add a,high city_map
+        ld h,a
+        ret
+        ASSERT GRID == 64 && low city_map == 0
 
 ; City_map bytes AND= C, all of them (clears marks at a new game)
 map_mask:
@@ -605,45 +651,61 @@ zmove:
         ld (ix+7),ZWAIT
         ret
 
-; This frame's distance for zombie IX (zspeed, twice for a fast zombie,
-; four times for a lich, five for a ghoul), 4.4 fixed with the fraction
-; kept -> zstep.
-; Keeps B.
+; This frame's distance for zombie IX, 4.4 fixed with the fraction kept
+; (+6, 1/256 units) -> zstep: its type's (zst_tab, zst_set) added to the
+; fraction.  Keeps B.
 zcalc_step:
         ld a,(ix+15)
-        cp ZT_FAST
-        ld a,(zspeed)                   ; distance this frame, 4.4 fixed
-        jr c,.reg
+        add a,a
+        ld hl,zst_tab
+        add hl,a
+        ld a,(hl)
+        add a,(ix+6)
+        ld (ix+6),a
+        inc hl
+        ld a,(hl)
+        adc a,0
+        ld (zstep),a
+        ret
+
+; Once a frame, before the zombies walk: each walking type's distance this
+; frame, a frame's worth (fs) of zspeed (twice for a fast zombie, five times
+; for a ghoul, four for a lich), 4.4 fixed, in 8.8 -> zst_tab, by type
+zst_set:
+        ld a,(zspeed)
+        ld (zst_v),a
+        ld hl,zst_tab
+        call .one                       ; 0, a zombie: zspeed
+        ld a,(zst_v)
+        add a,a
+        call .one                       ; ZT_FAST: twice
+        ld a,(zst_v)
         ld c,a
-        jr z,.fast
-        ld a,(ix+15)
-        cp ZT_LICH
-        ld a,c
-        jr z,.lich
-        add a,a                         ; a ghoul: five times the speed
+        add a,a
         add a,a
         add a,c
-        jr .reg
-.lich:  add a,a                         ; a lich: four times
+        call .one                       ; ZT_GHOUL: five times
+        ld a,(zst_v)
         add a,a
-        jr .reg
-.fast:  add a,a                         ; fast zombie: twice the speed
-.reg:   push bc                         ; a frame's worth (fs), in 8.8: the
-        ld l,a                          ; fraction (+6, 1/256 units) kept
+        add a,a                         ; ZT_LICH: four times
+.one:   push hl
+        ld l,a
         ld h,0
         add hl,hl                       ; (4.4 -> 8.8)
         add hl,hl
         add hl,hl
         add hl,hl
         call fs_mul
-        ld a,(ix+6)
-        add a,l
-        ld (ix+6),a
-        ld a,h
-        adc a,0
-        ld (zstep),a
-        pop bc
+        ex de,hl
+        pop hl
+        ld (hl),e
+        inc hl
+        ld (hl),d
+        inc hl
+        ld a,(zst_v)
         ret
+        ASSERT ZT_FAST == 1 && ZT_GHOUL == 2 && ZT_LICH == 3
+        ASSERT ZT_GHOST == 4                    ; (the walkers: types 0-3)
 
 ; Move zombie IX A units along its heading
 zforward:
@@ -1664,6 +1726,9 @@ zcell:      db 0, 0                     ; zmove: the cell before a step
 zstep:      db 0
 zlook:      dw 0
 zbias_t:    db 128                      ; junction bias towards the pad (/256)
+zst_tab:    ds 2*4                      ; zst_set: each walker type's step
+zst_v:      db 0                        ;   (zspeed)
+zf_off:     db 0                        ; zflags: 1 if a mark was taken off
 zcur_i:     db 0                        ; index of the zombie being moved
 zatk_flags: ds NMON                    ; per zombie: TRUE while attacking a base
                                         ; tile (its map dot red), else FALSE
