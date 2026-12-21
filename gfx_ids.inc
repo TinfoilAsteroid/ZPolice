@@ -2,18 +2,19 @@
 ; The figures' graphics (tools/spritefile.py has the format): the purposes
 ; the game asks for, in ZPDATA/SPRITES.ZPG's order
 SPR_PAL0        equ 192     ; Layer 2 entry of figure colour 0
-GFX_ANIMS       equ 19
-GFX_ENTRIES     equ 19     ; the directory: the purposes (the vision modes: by palette)
-GFX_PAGES_MAX   equ 58
+GFX_ANIMS       equ 23
+GFX_ENTRIES     equ 23     ; the directory: the purposes (the vision modes: by palette)
+GFX_PAGES_MAX   equ 96
 GFX_MIN_H       equ 3      ; the sizes drawn, in rows
 GFX_MAX_H       equ 32
+GFX_W16         equ 8       ; their width at most: rows * this / 16 + 1
 GFX_DIR         equ $C000
 GFX_VERSION     equ 5
 GFX_HEADER      equ 16
 ; The final boss, the devil (ZPDATA/DEVIL.ZPB): its frames, one 8K page each,
 ; DEVIL_W x DEVIL_SRC_H pixels, scaled by the game; walk front, side, rear
-DEVIL_FRAMES    equ 6
-DEVIL_FRAMES_EACH equ 2
+DEVIL_FRAMES    equ 12
+DEVIL_FRAMES_EACH equ 4
 DEVIL_W         equ 64
 DEVIL_SRC_H     equ 128
 DEVIL_H         equ 597     ; its height (world units)
@@ -29,15 +30,19 @@ ANIM_GHOUL_WALK_FRONT           equ 6
 ANIM_GHOUL_WALK_SIDE            equ 7
 ANIM_GHOUL_WALK_REAR            equ 8
 ANIM_GHOST_FLOAT                equ 9
-ANIM_BANSHEE_FLOAT              equ 10
-ANIM_HUMAN_WAVE                 equ 11
-ANIM_HUMAN_RUN_FRONT            equ 12
-ANIM_HUMAN_RUN_SIDE             equ 13
-ANIM_HUMAN_RUN_REAR             equ 14
-ANIM_HUMAN_STAND                equ 15
-ANIM_LICH_WALK_FRONT            equ 16
-ANIM_LICH_WALK_SIDE             equ 17
-ANIM_LICH_WALK_REAR             equ 18
+ANIM_GHOST_FLOAT_REAR           equ 10
+ANIM_GHOST_FLOAT_SIDE           equ 11
+ANIM_BANSHEE_FLOAT              equ 12
+ANIM_BANSHEE_FLOAT_REAR         equ 13
+ANIM_BANSHEE_FLOAT_SIDE         equ 14
+ANIM_HUMAN_WAVE                 equ 15
+ANIM_HUMAN_RUN_FRONT            equ 16
+ANIM_HUMAN_RUN_SIDE             equ 17
+ANIM_HUMAN_RUN_REAR             equ 18
+ANIM_HUMAN_STAND                equ 19
+ANIM_LICH_WALK_FRONT            equ 20
+ANIM_LICH_WALK_SIDE             equ 21
+ANIM_LICH_WALK_REAR             equ 22
 FIG_ZOMBIE_H                    equ 26      ; its height (world units)
 FIG_FAST_ZOMBIE_H               equ 26      ; its height (world units)
 FIG_GHOUL_H                     equ 13      ; its height (world units)

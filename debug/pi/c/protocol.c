@@ -16,6 +16,10 @@ static int x(PiDebug *d, size_t n, uint32_t hz)
     d->t->speed = hz;
     d->commands++;
     d->bytes += n;
+    if (txb[0] == CMD_SRAM_W)
+        d->wr_bytes += n;
+    else
+        d->rd_bytes += n;
     return d->t->exchange(d->t, txb, rxb, n);
 }
 
@@ -99,15 +103,11 @@ void header_read(Header *h, const uint8_t *r)
     h->ground = r[MB_GROUND];
     h->dot = r[MB_DOT];
     h->dot_r = r[MB_DOT_R];
-    h->fig_page = r[MB_FIG_PAGE];
-    h->zombies_at = w16(r + MB_ZOMBIES_AT);
-    h->humans_at = w16(r + MB_HUMANS_AT);
-    h->nmon = r[MB_NMON];
-    h->zrec = r[MB_ZREC];
-    h->human_max = r[MB_HUMAN_MAX];
-    h->hrec = r[MB_HREC];
     h->map_ver = r[MB_MAP_VER];
+    h->cleared = r[MB_CLEARED];
     h->figs_seq = r[MB_FIGS_SEQ];
+    h->figs_len = w16(r + MB_FIGS_LEN);
+    memcpy(h->anims, r + MB_ANIMS, sizeof h->anims);
     const uint8_t *c = r + MB_CAMERA;
     h->cam_x = c[0] | c[1] << 8 | (uint32_t)c[2] << 16;
     h->cam_z = c[3] | c[4] << 8 | (uint32_t)c[5] << 16;

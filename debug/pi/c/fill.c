@@ -2,18 +2,12 @@
  * into one of two tables, downward edges into TA and upward ones into TB, then each row filled between them), and
  * the lists for the Z80.
  *
- * With the Pi drawing the view, the Z80 still draws the figures (zombie_cell, human_cell), and in the painter's
- * order a figure goes between the buildings behind it and those in front.  So the figures' list is a
- * subsequence of the whole list, in order:
- *   - occlusion first: a polygon that owns no pixel of the Pi's finished picture (wholly hidden by nearer ones)
- *     is left out, and so is a figure cell whose rectangle is wholly covered by polygons after it (the figure
- *     can't show);
- *   - then every figure cell, and every visible polygon after one that touches a "dirty" 8 x 8 tile of the
- *     screen, one a figure (at most its rectangle, Entry.x0..y1) or a polygon already in the list may have
- *     drawn on; each one in the list makes its own tiles dirty.
- * So from the moment a tile turns dirty, everything visible after that touches it is drawn again by the Z80 in
- * order over the Pi's picture: the tile ends up just as the whole list would leave it (a hidden polygon left
- * out only ever drew where later ones draw over it). */
+ * With the Pi drawing the view, the Z80 still draws what has changed, from a list of rectangles and spans
+ * (encode_changes), and then the figures, which go between the buildings behind them and those in front.  So the
+ * figures' list is each figure that isn't wholly hidden, farthest first, and after it the pixels of its rectangle
+ * that nearer buildings own, put back in the picture's own colours (encode_figs).  Nothing else has to be drawn
+ * again, and what's put back needn't be one flat colour a building.
+ */
 #include <string.h>
 
 #include "piaccel.h"
@@ -37,6 +31,16 @@ static int put_poly(const Entry *e, int grey, uint8_t *out, size_t cap, size_t *
         out[(*len)++] = e->pts[k][0];
         out[(*len)++] = e->pts[k][1];
     }
+    return 0;
+}
+
+static int put_spr(const Entry *e, const Placed *placed, uint8_t *out, size_t cap, size_t *len)
+{
+    const Placed *p = &placed[e->idx];
+    if (*len + (size_t)p->len > cap)
+        return -1;
+    memcpy(out + *len, p->out, (size_t)p->len);
+    *len += (size_t)p->len;
     return 0;
 }
 
@@ -73,27 +77,7 @@ int encode_list(const Frame *f, uint8_t *out, size_t cap)
     return bad ? -2 : finish(f, out, cap, len);
 }
 
-#define TILE 8
-#define TW (256 / TILE)
-#define TH (192 / TILE)
-
-static int rect_dirty(const uint8_t *dirty, const Entry *e)
-{
-    for (int ty = e->y0 / TILE; ty <= e->y1 / TILE; ty++)
-        for (int tx = e->x0 / TILE; tx <= e->x1 / TILE; tx++)
-            if (dirty[ty * TW + tx])
-                return 1;
-    return 0;
-}
-
-static void rect_mark(uint8_t *dirty, const Entry *e)
-{
-    for (int ty = e->y0 / TILE; ty <= e->y1 / TILE; ty++)
-        for (int tx = e->x0 / TILE; tx <= e->x1 / TILE; tx++)
-            dirty[ty * TW + tx] = 1;
-}
-
-/* a figure cell wholly hidden: every pixel of its rectangle drawn last by a polygon after it (a later cell's:
+/* a figure wholly hidden: every pixel of its rectangle drawn last by a polygon after it (a later cell's:
  * its own cell's building comes before it) */
 static int fig_hidden(const Entry *e, const Frame *b, int view_h, const uint16_t *owner)
 {
@@ -118,8 +102,8 @@ static void owners(const Frame *f, int view_h, const uint16_t *owner, uint8_t *s
             seen[owner[p] - 1] = 1;
 }
 
-int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
-                   int *figs, int *polys)
+int encode_visible(const Frame *f, const Placed *placed, const Frame *b, int view_h, const uint16_t *owner,
+                   uint8_t *out, size_t cap, int *figs, int *polys)
 {
     static uint8_t seen[MAX_ENTRIES];
     owners(b, view_h, owner, seen);
@@ -128,10 +112,10 @@ int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *o
     for (int k = 0; k < f->n; k++) {
         const Entry *e = &f->e[k];
         int r = 0;
-        if (e->kind == E_FIG) {
+        if (e->kind == E_SPR) {
             if (fig_hidden(e, b, view_h, owner))
                 continue;
-            r = put_fig(e, out, cap, &len);
+            r = put_spr(e, placed, out, cap, &len);
             (*figs)++;
         } else if (seen[e->id]) {
             r = put_poly(e, -1, out, cap, &len);
@@ -140,38 +124,7 @@ int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *o
         if (r)
             return r;
     }
-    return finish(f, out, cap, len);
-}
-
-int encode_figs(const Frame *f, const Frame *b, int view_h, int grey, const uint16_t *owner, uint8_t *out,
-                size_t cap, int *figs, int *polys)
-{
-    static uint8_t seen[MAX_ENTRIES];    /* a polygon owns a pixel of the picture */
-    uint8_t dirty[TW * TH];
-    owners(b, view_h, owner, seen);
-    memset(dirty, 0, sizeof dirty);
-    int any = 0;
-    size_t len = 0;
-    *figs = *polys = 0;
-    for (int k = 0; k < f->n; k++) {
-        const Entry *e = &f->e[k];
-        int r = 0;
-        if (e->kind == E_FIG) {
-            if (fig_hidden(e, b, view_h, owner))
-                continue;                /* behind buildings: not drawn at all */
-            rect_mark(dirty, e);
-            any = 1;
-            r = put_fig(e, out, cap, &len);
-            (*figs)++;
-        } else if (any && seen[e->id] && rect_dirty(dirty, e)) {
-            rect_mark(dirty, e);
-            r = put_poly(e, grey, out, cap, &len);
-            (*polys)++;
-        }
-        if (r)
-            return r;
-    }
-    return finish(f, out, cap, len);
+    return f->full ? -1 : (int)len;
 }
 
 /* ---- filling (fill_poly) ---- */
@@ -291,8 +244,8 @@ static int put_strips(const Entry *e, int view_h, const uint16_t *owner, uint8_t
     return 0;
 }
 
-int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
-                  int *figs, int *strips)
+int encode_strips(const Frame *f, const Placed *placed, const Frame *b, int view_h, const uint16_t *owner,
+                  uint8_t *out, size_t cap, int *figs, int *strips)
 {
     static uint8_t seen[MAX_ENTRIES];
     owners(b, view_h, owner, seen);
@@ -301,10 +254,10 @@ int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *ow
     for (int k = 0; k < f->n; k++) {
         const Entry *e = &f->e[k];
         int r = 0;
-        if (e->kind == E_FIG) {
+        if (e->kind == E_SPR) {
             if (fig_hidden(e, b, view_h, owner))
                 continue;
-            r = put_fig(e, out, cap, &len);
+            r = put_spr(e, placed, out, cap, &len);
             (*figs)++;
         } else if (seen[e->id]) {
             r = put_strips(e, view_h, owner, out, cap, &len, strips);
@@ -312,5 +265,196 @@ int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *ow
         if (r)
             return r;
     }
-    return finish(f, out, cap, len);
+    return f->full ? -1 : (int)len;
+}
+
+/* ---- pixels as rectangles and spans ---- */
+
+/* A row's piece: pixels n0..n1 must be drawn, in colour c; a0..a1 may be (they're that colour too) */
+typedef struct {
+    uint8_t y, a0, a1, n0, n1, c, taken;
+    int next;                            /* the piece under it, of the same colour (-1 none) */
+} Piece;
+#define MAX_PIECES 6000
+#define RECT_ROWS 3                      /* rows alike, or more: a rectangle (a span costs the Z80 ~300 T, a rectangle ~650) */
+#define DD_MAX_ROWS 32                   /* and at most this many (city.asm: the sound) */
+static Piece pieces[MAX_PIECES];
+static int npieces, row_at[194];         /* each row's first piece */
+
+static int put_rect(int x0, int y0, int x1, int y1, int col, uint8_t *out, size_t cap, size_t *len, int *entries)
+{
+    for (int y = y0; y <= y1; y += DD_MAX_ROWS) {
+        int rows = y1 - y + 1 < DD_MAX_ROWS ? y1 - y + 1 : DD_MAX_ROWS;
+        if (*len + 6 > cap)
+            return -1;
+        out[(*len)++] = LIST_RECT;
+        out[(*len)++] = (uint8_t)x0;
+        out[(*len)++] = (uint8_t)y;
+        out[(*len)++] = (uint8_t)(x1 - x0 + 1);
+        out[(*len)++] = (uint8_t)rows;
+        out[(*len)++] = (uint8_t)col;
+        (*entries)++;
+    }
+    return 0;
+}
+
+/* how many pieces from k down one rectangle can draw; its left and right */
+static int alike(int k, int *x0, int *x1)
+{
+    int lo = 0, hi = 255, n0 = 255, n1 = 0, rows = 0;
+    for (; k >= 0; k = pieces[k].next) {
+        const Piece *p = &pieces[k];
+        if (p->a0 > lo) lo = p->a0;
+        if (p->a1 < hi) hi = p->a1;
+        if (p->n0 < n0) n0 = p->n0;
+        if (p->n1 > n1) n1 = p->n1;
+        if (lo > n0 || hi < n1)
+            break;
+        *x0 = n0;
+        *x1 = n1;
+        rows++;
+    }
+    return rows;
+}
+
+/* the n pieces from k down, no rectangles in them */
+static int put_spans(int k, int n, uint8_t *out, size_t cap, size_t *len, int *entries)
+{
+    int x0, x1;
+    if (n == 0)
+        return 0;
+    if (n <= 2 && alike(k, &x0, &x1) >= n) {
+        if (n == 1) {
+            x0 = pieces[k].n0;
+            x1 = pieces[k].n1;
+        }
+        return put_rect(x0, pieces[k].y, x1, pieces[k].y + n - 1, pieces[k].c, out, cap, len, entries);
+    }
+    if (*len + 4 + 2 * (size_t)n > cap)
+        return -1;
+    out[(*len)++] = LIST_SPANS;
+    out[(*len)++] = pieces[k].c;
+    out[(*len)++] = pieces[k].y;
+    out[(*len)++] = (uint8_t)n;
+    for (; n > 0; n--, k = pieces[k].next) {
+        out[(*len)++] = pieces[k].n0;
+        out[(*len)++] = pieces[k].n1;
+    }
+    (*entries)++;
+    return 0;
+}
+
+/* the marked pixels of rows y0..y1, columns x0..x1 as pieces; wide: a piece may run over unmarked pixels of its colour
+ * (not: only over marked ones).  Rows of more than RAW_SPANS: none, marked in raw (if there is one) */
+static int find_pieces(const uint8_t *buf, const uint8_t *need, int wide, int x0, int y0, int x1, int y1, uint8_t *raw)
+{
+    npieces = 0;
+    for (int y = y0; y <= y1; y++) {
+        const uint8_t *b = buf + y * 256, *m = need + y * 256;
+        int x = x0;
+        row_at[y] = npieces;
+        while (x <= x1) {
+            const uint8_t *f = memchr(m + x, 1, (size_t)(x1 - x + 1));
+            if (!f)
+                break;
+            int a0 = (int)(f - m), n0 = a0, n1 = a0, a1 = a0;
+            uint8_t col = b[n0];
+            if (wide)
+                while (a0 > x && b[a0 - 1] == col)
+                    a0--;
+            while (a1 < x1 && b[a1 + 1] == col && (wide || m[a1 + 1])) {
+                a1++;
+                if (m[a1])
+                    n1 = a1;
+            }
+            if (npieces == MAX_PIECES)
+                return -1;
+            Piece p = {(uint8_t)y, (uint8_t)a0, (uint8_t)a1, (uint8_t)n0, (uint8_t)n1, col, 0, -1};
+            pieces[npieces++] = p;
+            x = a1 + 1;
+        }
+        if (raw && npieces - row_at[y] > RAW_SPANS) {
+            raw[y] = 1;
+            npieces = row_at[y];
+        }
+    }
+    row_at[y1 + 1] = npieces;
+    return 0;
+}
+
+static int put_pieces(int y0, int y1, uint8_t *out, size_t cap, size_t *len, int *entries)
+{
+    for (int y = y0; y < y1; y++) {      /* each piece's one below: its colour, under it */
+        int q = row_at[y + 1];
+        for (int k = row_at[y]; k < row_at[y + 1]; k++) {
+            Piece *p = &pieces[k];
+            while (q < row_at[y + 2] && pieces[q].a1 < p->a0)
+                q++;
+            for (int j = q; j < row_at[y + 2] && pieces[j].a0 <= p->a1; j++)
+                if (!pieces[j].taken && pieces[j].c == p->c) {
+                    p->next = j;
+                    pieces[j].taken = 1;
+                    break;
+                }
+        }
+    }
+    for (int k = 0; k < npieces; k++) {
+        if (pieces[k].taken)
+            continue;                    /* (done with the one above it) */
+        int from = k, n = 0, q = k;      /* the pieces waiting to go as spans */
+        while (q >= 0) {
+            int x0 = 0, x1 = 0, rows = alike(q, &x0, &x1);
+            if (rows >= RECT_ROWS) {
+                if (put_spans(from, n, out, cap, len, entries) ||
+                    put_rect(x0, pieces[q].y, x1, pieces[q].y + rows - 1, pieces[q].c, out, cap, len, entries))
+                    return -1;
+                while (rows-- > 0)
+                    q = pieces[q].next;
+                from = q;
+                n = 0;
+            } else {
+                q = pieces[q].next;
+                n++;
+            }
+        }
+        if (put_spans(from, n, out, cap, len, entries))
+            return -1;
+    }
+    return 0;
+}
+
+int encode_changes(const uint8_t *buf, const uint8_t *need, int view_h, uint8_t *raw, uint8_t *out, size_t cap,
+                   int *entries)
+{
+    size_t len = 0;
+    *entries = 0;
+    if (find_pieces(buf, need, 1, 0, 0, 255, view_h - 1, raw) || put_pieces(0, view_h - 1, out, cap, &len, entries))
+        return -1;
+    return (int)len;
+}
+
+int encode_figs(const Frame *figs, const Placed *placed, const Frame *b, int view_h, const uint8_t *buf,
+                const uint16_t *owner, uint8_t *out, size_t cap, int *nfigs, int *redo)
+{
+    static uint8_t need[192 * 256];
+    size_t len = 0;
+    *nfigs = *redo = 0;
+    for (int k = 0; k < figs->n; k++) {
+        const Entry *e = &figs->e[k];
+        if (fig_hidden(e, b, view_h, owner))
+            continue;                    /* behind buildings: not drawn at all */
+        if (put_spr(e, placed, out, cap, &len))
+            return -1;
+        (*nfigs)++;
+        int any = 0;
+        for (int y = e->y0; y <= e->y1; y++)
+            for (int x = e->x0; x <= e->x1; x++) {
+                unsigned o = owner[y * 256 + x];
+                any |= need[y * 256 + x] = o && b->e[o - 1].ord > e->ord;
+            }
+        if (any && (find_pieces(buf, need, 0, e->x0, e->y0, e->x1, e->y1, NULL) ||
+                    put_pieces(e->y0, e->y1, out, cap, &len, redo)))
+            return -1;
+    }
+    return figs->full ? -1 : (int)len;
 }

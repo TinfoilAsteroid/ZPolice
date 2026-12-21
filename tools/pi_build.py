@@ -24,7 +24,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "pi", "c")
-SOURCES = ("main.c", "protocol.c", "accel.c", "city.c", "fill.c", "spi.c", "pipe.c")
+SOURCES = ("main.c", "protocol.c", "accel.c", "city.c", "figs.c", "fill.c", "spi.c", "pipe.c")
 BIN = os.path.join(ROOT, "pi", "bin", "piaccel")
 VER = os.path.join(ROOT, "ZPDATA", "PIVER.ZPD")
 UP = os.path.join(ROOT, "ZPDATA", "PIUP.ZPD")

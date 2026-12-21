@@ -4,6 +4,33 @@ Completed items moved from TODO.md, under the same headings.
 
 ## Pi accelerator (2026-11-25)
 
+- (Done 2026-12-21, F1: the comparison run on a real Next, from PI FILL A/B's log:
+  the Pi drawing the view 10.8 ms a frame (92 fps), its maths only 26.2 ms
+  (38 fps), over 43 turns of 95 frames, no errors. The Pi drawing stays the
+  default. The table's in docs/PIACCEL.md. On the way there:
+  - **The log to the SD card:** key 9 then D in the game (`pi_logkey.asm`), or
+    `getlog.nex` after it (`getlog.asm`); both by `pi_getlog.asm`.
+  - Key 9's settings go to the Pi when the menu closes, not only at the next
+    level; a quiet Pi logs its times every 500 frames.
+  - A Pi still booting when the game starts is looked for again at each level's
+    start, and by D.
+  - **Fixed:** SPACE in key 9's menu dropped the frame the Pi was half way
+    through without telling it, and it never drew again (`pi_cancel`).)
+- (Done 2026-12-20, "Fable Optimisations" F2, F3, F6, most of F4 and F1's
+  tools; mailbox version 2; details and measurements in docs/PIACCEL.md:
+  - **F2:** `pi_pack` (pi_pack.asm) packs the figures, particles and rounds for
+    the Pi: 0.3-0.7K read a frame, not 2.0K.
+  - **F3:** the view's changes go as rectangles and spans for the Next's DMA,
+    not pixels: a turning frame 0.6K, not 28.7K (level 10).
+  - **F4:** what's drawn over the view is sent again by its boxes, not its whole
+    rows: hovering 0.1K, not 10.7K. (The sights as sprites: not done, in TODO.)
+  - **F6:** the Pi places the figures, particles and rounds (pi/c/figs.c); the
+    Z80 only draws them (pi_draw.asm). In both of the C program's modes.
+  - **F1's tools:** PI FILL at A/B (key 9) has the Pi take the two modes by
+    turns and log the Next's whole frame in each. Still to be run on a Next.
+  In the emulator the Next's own work went from 16.7-18.2 to 14.1-14.2 ms with
+  the Pi drawing, 22.4-26.1 to 17.8-22.9 ms with its maths only. Tests:
+  `test_c_played`, `test_c_compare`, `test_c_no_room`.)
 - (Done 2026-11-25: `PI_ACCEL`, the city's maths on a Raspberry Pi over the
   Pi debug interface: `piaccel.asm` (the Z80 side, the mailbox in page 96),
   `pi/piaccel` (the Pi side, Python), nexsim's `PiDebugSlave` and

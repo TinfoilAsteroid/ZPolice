@@ -2,8 +2,14 @@ __pycache__/
 tests/hw.nex
 tests/hw.sym
 tests/pi.nex
+getlog.nex
+!debug/getlog.nex
+getlog.sym
 tests/pi.sym
 tests/pi.map
+tests/pihw.nex
+tests/pihw.sym
+tests/pihw.map
 tests/hw.map
 
 # the C Pi accelerator, built (pi/c, tests)

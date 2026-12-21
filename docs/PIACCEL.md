@@ -165,6 +165,46 @@ Without a Pi, or with one that stops answering, the Z80 draws the city itself (`
 
 The game logic doesn't run again until the list is drawn, so the map doesn't change under the Pi.
 
+### Drawing the view: only what changed, as rectangles (2026-12-11; rectangles and two lists from 2026-12-20)
+
+With the Pi drawing the view (`pi_cfg_fill`), it sends only what changed since it last drew into that Layer 2 buffer (the two alternate, so that's two frames before), as rectangles and spans of one colour for the Next's DMA to fill, not as pixels:
+
+- **The Pi's copies:** it keeps a copy of each buffer as it left it (by its first 8K page), and a mark on each pixel drawn over since. The pixels that differ, or are marked, are found again each frame and made into rectangles (`LIST_RECT`) and, where the edges slope, spans (`LIST_SPANS`): `pi/c/fill.c`, `encode_changes`. They may take in unchanged pixels of their own colour, so there are fewer of them. Rows broken into over 20 pieces go as pixels, straight into the buffer; so does everything past the list's room.
+- **The first list** (at 160) is those rectangles, its end at List2, then ViewSeq (offset 150) = FrameSeq. The Next draws it while the Pi places the figures.
+- **The second list** (at the offset in List2, 148), ready with DoneSeq: each figure, then what of the nearer buildings covers it, in the picture's own colours (rectangles and spans again, only the covered pixels: no polygon is filled whole over a figure any more), then the rounds and the particles.
+- **The Next's DMA clears a buffer the Pi doesn't know:** `pi_valid` (a bit for each buffer) says which hold only the Pi's frame and the Next's drawing over it since. A level's start, a frame the Next drew itself (a time out, a change of who draws), a frame given up (GAME OVER, level complete) or a frame the Pi wasn't drawing clears it, and then `pi_begin` clears that buffer by DMA (`clear_screen`: the sky and the ground) before posting the frame, with Cleared = 1 (offset 145). The Pi takes its copy as that clear (the Next's horizon), so the first frame sends only the buildings and the dots.
+- **What's drawn over the Pi's view:** what its own second list draws the Pi marks itself, as boxes round each. What the Next adds after it, all through `draw_line` (the bolt, the storm, the gunsight, the reticule), `pi_box` notes in the mailbox as boxes of two corners (from `$1E04`; `pi_end` writes the buffer's page and how many at `$1E00`, `$1E01`). Past 127 lines the first box becomes the whole view.
+- `--no-delta`: the whole view, as pixels, every frame.
+
+In the emulator (`test_c_delta`, `test_c_played`): every frame's picture exactly the one with the whole view sent, and exactly the one of the Pi's maths drawn by the Next, in five played scenes (levels 10, 25 and 40, the lich, the devil; each weapon; turning and pitching), with DMA+ and without. `test_c_no_room`: the same with too little room for the list, or for the boxes.
+
+### The figures, particles and rounds placed by the Pi (from 2026-12-20)
+
+`pi_figs` calls `pi_pack` ([pi_pack.asm](../pi_pack.asm), in page 97), which packs what there is to draw into the mailbox at `$1600`, its length at FigsLen (offset 146): a header of 18 bytes, then 16 bytes for each monster and human within the draw distance, 7 for each particle and 14 for each round (`PIF_*`, `PIR_*` in piaccel.asm). The Pi reads only that (200 to 600 bytes, not the 2,000 of the records), works out each one's place, size, purpose and frame (`pi/c/figs.c`) and sends it ready to draw: `LIST_SPR`, `LIST_DEVIL` (the Z80 still draws all of the devil), `LIST_PARTS`, `LIST_LINE`. [pi_draw.asm](../pi_draw.asm) only blits and plots. This is in both of the C's modes; the Python, and `--no-cull`, send the cells with figures as before and the Z80 places them.
+
+The Pi uses the camera's fraction of a unit, where the Z80 uses whole units, so a figure can land a pixel from where the Z80 would put it. In the played scenes up to about 160 pixels of a frame's 32,768 differ.
+
+### What it came to (2026-12-20)
+
+The hardware build in the emulator, the same 16 frames before and after. The Next's own work, without its wait for the Pi:
+
+| Mode | Scene | Before | After |
+|---|---|---|---|
+| The Pi draws | Level 10 | 16.7 ms | 14.1 ms |
+| | Level 40 | 18.2 ms | 14.2 ms |
+| The Pi's maths | Level 10 | 26.1 ms | 22.9 ms |
+| | Level 40 | 22.4 ms | 17.8 ms |
+
+The link with the Pi drawing, level 10, without the polls: bytes, and the time they take at 11 MHz writing and 4 MHz reading:
+
+| | Before | After |
+|---|---|---|
+| Sent, turning | 28.7K (20.9 ms) | 0.6K (0.5 ms) |
+| Sent, hovering | 10.7K (7.8 ms) | 0.1K (0.1 ms) |
+| Read (the figures) | ~2.0K (3.9 ms) | 0.3K (0.6 ms); level 40: 0.7K (1.3 ms) |
+
+Not measured: the Pi's own time, its system calls, and the whole frame on a real Next. The A/B setting below is for that.
+
 ### The Next's settings for the Pi (from 2026-12-03)
 
 Four variables on the Next (`piaccel.asm`, in the resident page), sent to the Pi at each level's start (`pi_level`, from `next_level`: copied to the mailbox at 138 to 143, then CfgSeq at 137 counted on) and taken up by the Pi before its next frame. They override the Pi's command line.
@@ -173,10 +213,31 @@ Four variables on the Next (`piaccel.asm`, in the resident page), sent to the Pi
 |---|---|---|
 | `pi_cfg_up` | `$0400` (4.0) | DW, MHz 8.8: the SPI clock for data from the Next to the Pi (the Pi reading) |
 | `pi_cfg_down` | `$0B00` (11.0) | DW, MHz 8.8: from the Pi to the Next (the Pi writing) |
-| `pi_cfg_quiet` | 1 | 1: the Pi logs nothing; 0: the settings and every 50th frame's times (`/ram/piaccel.log` when the game started it) |
-| `pi_cfg_fill` | 0 | 1: the Pi draws the view (as `--fill`), the Next only the figures; 0: the Pi's maths, the Next draws |
+| `pi_cfg_quiet` | 1 | 1: the Pi logs the settings each time they're sent and the mean times every 500 frames (comparing, below: each turn); 0: every 50 frames' mean times (`/ram/piaccel.log` when the game started it) |
+| `pi_cfg_fill` | 1 | 1: the Pi draws the view (as `--fill`), the Next only the figures; 0: the Pi's maths, the Next draws; 2: A/B, the two by turns, timed |
 
 Drawing changing hands changes the Pi's Present mark (`S` or `F`). `pi_begin` notes the mark each frame is posted under (offset 144, Mode), and the Pi lets go of a frame posted under another one (the Next draws it, as it chose), so the switch is clean.
+
+**Comparing them (A/B, from 2026-12-20):** with `pi_cfg_fill` 2 (PI FILL A/B in the debug menu, key 9) the Pi draws the view for 100 frames, then does only the maths for 100, and so on, and logs each turn whatever `pi_cfg_quiet` says. Fly steadily (hold a turn, say) through several turns, then read the log (`.p3 -e cat /ram/piaccel.log`):
+
+    Pi draws: 95 frames, NN.N ms each (NN.N fps); the Pi ...: buildings ..., view ..., waiting ..., figures and list ...; the link: ...
+    Pi's maths: 95 frames, NN.N ms each (NN.N fps); ...
+
+"ms each" is the Next's whole frame, from one camera to the next: the number to compare. "waiting" is the Pi waiting for the Next to move the figures. The first 5 frames of a turn aren't counted. `--turn-frames` changes the 100.
+
+**On a real Next (2026-12-21)**, reading at 4 MHz and writing at 11, one steady stretch of a level, by turns (the mean of the turns, and the lowest and highest):
+
+| | Pi draws (22 turns) | Pi's maths (21 turns) |
+|---|---|---|
+| The Next's whole frame | **10.8 ms** (8.4-11.8), 92 fps | **26.2 ms** (25.1-27.5), 38 fps |
+| The Pi's time in it | 5.7 ms | 9.1 ms |
+| - buildings | 1.3 | 1.1 |
+| - view | 3.3 | |
+| - waiting for the Next | 0.7 | 3.5 |
+| - figures and list | 0.3 | 4.4 |
+| Read / written a frame | 1,035 / 613 bytes | 3,213 / 1,870 bytes |
+
+No errors, no frame missed. So the Pi drawing is the default. Busier scenes (a late level, the devil) haven't been measured.
 
 ### Strips and the dots from the Pi (from 2026-12-03)
 
@@ -185,14 +246,14 @@ Profiled in the emulator (the ten render views, the Pi's time not counted), the 
 - **Strips** (`LIST_STRIP`, `$82`): each visible polygon is sent as only its own pixels, the ones it ends up owning in the Pi's picture: strips of rows with one span each (colour, first row, rows, then each row's left and right x). The Z80 puts them in `TA` / `TB` and fills from there (`fill_from_tables`, `fill_poly`'s spans and blocks, DMA+ included): no edges walked, nothing filled twice. The figures still go in between in the painter's order: a nearer polygon's strips are its pixels in front of them. A frame whose strips don't fit the mailbox goes as polygons (`--no-strips` always).
 - **The street dots** (`LIST_DOTS`, `$83`) at the head of the list: the Pi works them out anyway; the Z80 only plots them (`draw_dots` skipped: the Pi marks itself `S`). They can land a pixel off where the Z80 would put them.
 - Result: the Next's frame 28.9 -> 20.1 ms (fill 8.2 ms); the list 0.4 to 1.9K a frame (under 2 ms to write at 11 MHz). `test_c_culls`: every picture the whole list's but for the dots.
-- **Not done: the figures, rounds and explosions projected by the Pi** (point 5): they take about 1 ms of the Next's 20, for a rewrite of the figure, bullet and particle drawing (and the Pi reading their records each frame). Left until the hardware's log says otherwise.
+- **The figures, rounds and explosions projected by the Pi** (point 5): left then, as about 1 ms of the Next's 20; in played scenes they were 6 to 8 ms, and the Pi places them since 2026-12-20 (above).
 
 ### Two clocks, the map copied, the frame in two stages (from 2026-12-03)
 
 - **Two SPI clocks:** `--read-hz` (4 MHz by default) for reading the Next and `--write-hz` (11 MHz) for writing to it, as a real Next managed (`--hz` sets both). Each exchange carries its own clock (`spidev`'s per-transfer speed).
-- **The map copied:** the Pi keeps the whole map (`city_map`, `city_col`, 8K) and reads it again only when the mailbox's MapVer (offset 30, `map_ver`) changes: the game counts it on (`MAP_CHANGED`) wherever it changes a cell's code or colour: each level's start, a base tile destroyed, the devil's buildings coming down. The figures' marks in the map change every frame, so the Pi puts its own in from the monsters' and humans' records (+19,+20 and +11,+12, the cells they mark). That saves about 3K of reading a frame (~8 ms at 3 MHz). `--no-cull` still reads the rows fresh, as the Python does.
-- **Two stages:** `pi_begin` now runs as soon as the camera is set (`setup_frame`), before the rest of the game logic, and the Pi works out the buildings and fills them (for the occlusion; with `--fill`, draws and sends the view) **while the Next moves the monsters, the specials, the rounds and the humans**. `pi_figs`, after the logic, sets FigsSeq (offset 31) = FrameSeq and copies `htab` again; the Pi then reads the figures' records, merges their cells into the order (each after its cell's building) and sends the list. The Next draws the HUD (the lower third, the gauges) while it waits, then the view. GAME OVER and level complete cancel the frame (`pi_cancel`). The Python waits for FigsSeq and does the whole frame then.
-- **The log** (every 50 frames, without `--quiet`): the time from the camera to the list, split into the buildings (stage A), sending the view (`--fill`) and the figures and the list (stage B), and how often the map was read.
+- **The map copied:** the Pi keeps the whole map (`city_map`, `city_col`, 8K) and reads it again only when the mailbox's MapVer (offset 30, `map_ver`) changes: the game counts it on (`MAP_CHANGED`) wherever it changes a cell's code or colour: each level's start, a base tile destroyed, the devil's buildings coming down. The figures' marks in the map change every frame, so the Pi leaves them out and works from the packed figures. That saves about 3K of reading a frame (~8 ms at 3 MHz). `--no-cull` still reads the rows fresh, as the Python does.
+- **Two stages:** `pi_begin` now runs as soon as the camera is set (`setup_frame`), before the rest of the game logic, and the Pi works out the buildings and fills them (for the occlusion; with `--fill`, draws and sends the view) **while the Next moves the monsters, the specials, the rounds and the humans**. `pi_figs`, after the logic, sets FigsSeq (offset 31) = FrameSeq and copies `htab` again; the Pi then reads the packed figures, merges them into the order (each after its cell's building) and sends the list. The Next draws the HUD (the lower third, the gauges) while it waits, then the view. GAME OVER and level complete cancel the frame (`pi_cancel`). The Python waits for FigsSeq and does the whole frame then.
+- **The log** (every 50 frames, without `--quiet`): the mean of the Next's whole frame, the Pi's time in it (buildings, view, waiting, figures and list) and the link's bytes.
 
 In the emulator the pictures are as before (`test_c_culls`: pixel for pixel), and `test_c_map_copy` checks the copy: a building knocked down with the count, every picture the Python's; without it, the Pi's still shows the building. (The emulator's Pi takes no time, so the overlap shows only on the real thing.)
 
@@ -212,6 +273,8 @@ In the emulator (`test_c_culls`, with `--z80-trig` to compare): every view **pix
 Options: `--hz` (4 MHz by default), `--no-cull` (the whole list, byte for byte the Python's), `--z80-trig`, and `--fill` for the whole-view mode below (`--grey-roofs` with it), kept for a faster link.
 
 ### Drawing the whole view (--fill, from 2026-12-01)
+
+(How it began. Since then only the changes are sent, as rectangles, and the figures come in a second list, placed by the Pi, with what covers them: above.)
 
 With `--fill` the C program draws the **whole view** itself: rows 0 to `VIEW_H` - 1 of the shadow Layer 2 (the panel below is the Z80's). It marks itself present with `F` (offset 9; the Python, the maths only, with `P`), and then:
 
@@ -240,7 +303,7 @@ The Z80 (`pi_begin`) sees the `F` and sets `pi_skip`: `pi_clear` and `pi_dots` (
 | Offset | Field | Written by |
 |---|---|---|
 | 0 | `ZPPI` | assembled |
-| 4 | version (1) | assembled |
+| 4 | version (2) | assembled |
 | 5 | command: 0 draw, 1 wait (data not ready) | Z80 |
 | 6 | status: 0 ready, 1 busy, 2 done, 3 error | Pi (the Z80 sets it back to 0) |
 | 7 | FrameSeq | Z80 |
@@ -260,12 +323,18 @@ The Z80 (`pi_begin`) sees the `F` and sets `pi_skip`: `pi_clear` and `pi_dots` (
 | 52 | DW the list's length | Pi |
 | 54 | stats: DW ms, frames, errors, polygons | Pi |
 | 64 | `htab`: the 32 heights (DW each) | Z80, each frame |
-| 128 | the figures' records' 8K page (`PAGE_ZOMBIE`, 5) | assembled |
-| 129, 131 | DW `zombies`' and `humans`' offsets in it | assembled |
-| 133 to 136 | `NMON`, `ZREC`, `HUMAN_MAX`, `HREC` | assembled |
-| 160 | the list, to the end of the page | Pi |
+| 137 to 143 | the settings (above): CfgSeq, `pi_cfg_up`, `pi_cfg_down` (DW each), `pi_cfg_quiet`, `pi_cfg_fill` | Z80, each level |
+| 144 | Mode: the Present mark this frame was posted under | Z80 |
+| 145 | Cleared: 1, this frame's buffer was cleared by the Z80 | Z80 |
+| 146 | FigsLen: DW the packed figures' bytes | Z80 (`pi_figs`) |
+| 148 | List2: DW the second list's offset | Pi |
+| 150 | ViewSeq: FrameSeq once the first list is there | Pi |
+| 151 to 159 | the figures' purposes (`ANIM_*`) | assembled |
+| 160 | the list (drawing the view: the first, then the second), to `$1600` | Pi |
+| `$1600` | the packed figures, particles and rounds | Z80 (`pi_pack`) |
+| `$1E00` | the boxes drawn over the Pi's view: the buffer's page, how many, then from `$1E04` 4 bytes each | Z80 (`pi_end`, `pi_box`) |
 
-Offset 9 is `P` from the Python (the maths only) and `F` from the C (drawing the view). The list is entries one after another, then 0. `n` (1 to 127) is a polygon: `n`, its colour, then `n` x (x, y), already clipped to the view. `0x80`, DW index is a cell with figures (map index `j * 64 + i`). [pi/piaccel/mailbox.py](../pi/piaccel/mailbox.py) has the same layout; `test_mailbox_layout_matches` checks the two agree.
+Offset 9 is `P` from the Python (and the C with `--no-cull`), `S` from the C doing the maths and `F` drawing the view. The list is entries one after another, then 0. `n` (1 to 127) is a polygon: `n`, its colour, then `n` x (x, y), already clipped to the view. `0x80`, DW index is a cell with figures (map index `j * 64 + i`). The others, `0x81` to `0x88`, only from the C: `PI_LIST_*` in piaccel.asm, their bytes in [pi_draw.asm](../pi_draw.asm). [pi/piaccel/mailbox.py](../pi/piaccel/mailbox.py) has the same layout; `test_mailbox_layout_matches` checks the two agree.
 
 ### The maths (`city.py`)
 

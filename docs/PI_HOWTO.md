@@ -26,8 +26,8 @@ The PI_ACCEL build sends the program and starts it itself, at start-up, over the
    mailbox. With no Pi answering it carries on after about 0.8 s, and the Z80 draws as usual.
 
 It runs as `/ram/piaccel --quiet`, its log in `/ram/piaccel.log`. Its settings come from the game at each level's start: `pi_cfg_up` and
-`pi_cfg_down` (the SPI clocks, MHz as 8.8: 4.0 and 11.0), `pi_cfg_quiet` (1) and `pi_cfg_fill` (0: the Next draws;
-1: the Pi draws the view), in `piaccel.asm` (docs/PIACCEL.md, "The Next's settings for the Pi"). `/ram` is lost when the Pi is switched off, so
+`pi_cfg_down` (the SPI clocks, MHz as 8.8: 4.0 and 11.0), `pi_cfg_quiet` (1) and `pi_cfg_fill` (1: the Pi draws the view,
+only what changed; 0: the Next draws; 2: A/B, by turns and timed), in `piaccel.asm` (docs/PIACCEL.md, "The Next's settings for the Pi"). `/ram` is lost when the Pi is switched off, so
 it's sent again after that (and whenever the game's version of it changes). SPI must be on, as AlpineNext's own
 SPI tools need (`/dev/spidev0.0`; step 5 below if not), and nothing else should be using the SPI or the UART
 (AlpineNext's dashboard's Debug and Monitor tabs, `.fileserv`).
@@ -59,7 +59,7 @@ Copy **`pi/c/piaccel.sh`** from this repository onto the Next's SD card, for exa
 `pi/c`'s source in one shell script, made by `tools/pi_shar.py` (`build.bat` remakes it whenever the source
 changes).
 
-Why one script and not the 8 source files: sending a file with `.p3` (or `.xsend`) can leave junk after the end of
+Why one script and not the 10 source files: sending a file with `.p3` (or `.xsend`) can leave junk after the end of
 it on the Pi, padding from the transfer, and a C compiler can't take that. The script ends with `exit 0`, so the
 shell stops there and never reads the junk; it then writes each source file out exactly. (Copied over USB, the
 plain files are fine.)
@@ -108,7 +108,7 @@ ls /ram
 sh /ram/piaccel.sh
 ```
 
-The script writes the 8 source files into `/ram/pic` and runs `make` there; it should end with
+The script writes the 10 source files into `/ram/pic` and runs `make` there; it should end with
 `built /ram/pic/piaccel`. (`sh /ram/piaccel.sh /some/folder` uses another folder.) `/ram` is lost at a reboot, so
 keep the program on the SD card:
 
@@ -178,10 +178,26 @@ and send it with `.p3 -S runpi.sh` (it uploads to `/ram` and makes it executable
 .p3 -e pgrep piaccel
 ```
 
-- The log is empty with `--quiet` unless something went wrong. Without `--quiet` it shows `attached` when the
-  game starts and a line every 50 frames: the frames done, the last one's time on the Pi in ms, its polygons and
-  any errors. With `--quiet` off the line also splits the time into the maths and drawing and the sending of
-  the view, and says how many figure cells and polygons it left for the Z80.
+**Or the log to a file, from the game:** in a debug build, key 9 then D. The menu's last line shows its progress and
+where it saved the file; then carry on (9) or go to a level. If the Pi hadn't booted when the game looked for it, D
+sends and starts its program instead (as each level's start does): play, then D again.
+
+**Or after the game:** run `getlog.nex` (in `debug/`, from `build.bat pi`) on the Next, without switching the Pi
+off (`/ram` is lost then).
+
+Both work the same way (`pi_getlog.asm`): each finds the Pi's shell over the UART as the game does, reads
+`/ram/piaccel.log` in checked parts and saves it, with what's running and what's in `/ram` at its top, as
+`PIACCEL.LOG` in the root of drive D:, or of the SD card if the Next has no D:. After `getlog.nex` a key
+resets the Next.
+
+- With `--quiet` the log has a `settings:` line for each time the game sends them (none at all: the Pi never met the
+  game), the frame times every 500 frames, not every 50, and anything that went wrong. Without `--quiet` it shows `attached` when the
+  game starts and a line every 50 frames, all means: the Next's whole frame in ms and fps, the Pi's time in it (the
+  buildings, the view, waiting for the Next, the figures and the list), the link's bytes and any errors.
+- The game sets quiet itself, at each level's start and when key 9's menu closes with something changed. D there
+  turns PI FILL to A/B if the log has no comparison of the two ways yet ("TIMING NOW"): 9, play 30 seconds, 9, D again. Its file
+  ends with the game's own counts (`GAME:`). Or by hand: key 9 in a debug build, PI QUIET OFF; or PI FILL
+  at A/B to compare the Pi drawing with its maths only, 100 frames of each by turns (it logs even when quiet).
 - The dashboard's Processes tab shows it too (and can stop it).
 - To stop it: `.p3 -e pkill piaccel`.
 

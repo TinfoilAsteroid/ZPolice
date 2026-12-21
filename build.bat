@@ -60,6 +60,9 @@ python tools\pi_shar.py || exit /b 1
 python tools\pi_build.py || exit /b 1
 "%SJASM%" --zxnext --nologo %DEFS% --sym=%NAME%.sym  --msg=all --color=auto --lst=%NAME%.txt zpolice.asm || exit /b 1
 
+rem The program that fetches the Pi's log to the SD card (docs\PI_HOWTO.md)
+if not "%PI%"=="" "%SJASM%" --zxnext --nologo --sym=getlog.sym getlog.asm || exit /b 1
+
 if "%TESTS%"=="1" python tests\run_tests.py || exit /b 1
 
 if "%RELEASE%"=="1" goto release

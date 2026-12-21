@@ -1835,7 +1835,7 @@ occ_cut:
         ASSERT GFX_ENTRIES == GFX_ANIMS ; (no vision set: the palettes recolour)
         ASSERT low GFX_DIR == 0
         ASSERT GFX_MIN_H == 3           ; (fig_size draws from 3 rows)
-        ASSERT PAGE_GFX0+GFX_PAGES_MAX <= 96    ; (a 1 MB Next has 96 pages)
+        ASSERT PAGE_GFX0+GFX_PAGES_MAX <= 224   ; (a 2 MB Next has 224 pages)
 
 ; The figure's size: fig_anim's frame fig_frame (wrapped round its frames) at
 ; its projected height zhr (at least GFX_MIN_H, fig_size), one level to every
@@ -2050,3 +2050,7 @@ sp_hi:      db 0                        ;   and its row's address high byte
     ENDIF
 
         INCLUDE "devil_draw.asm"        ; the final boss, scaled; its lightning
+
+    IFDEF PI_ACCEL
+        INCLUDE "pi_draw.asm"           ; the Pi's lists
+    ENDIF

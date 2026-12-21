@@ -1210,16 +1210,69 @@ zcell_ofs:
         ret
 
 ; Frame chooser for a ghost or banshee: its own figure, a new frame every 4
-; frames, never mirrored
+; frames.  By its velocity (+23,+24 x, +25,+26 z) along the view's direction
+; (sin yaw, cos yaw) and across it (cos yaw, -sin yaw): mostly across, side
+; on (FLOAT_SIDE, mirrored going right); else from behind (FLOAT_REAR) going
+; away, from the front coming (or still)
 gfig_sel:
         xor a
         ld (zface),a
-        ld a,(ix+15)
+        ld l,(ix+23)
+        ld h,(ix+24)
+        ld de,(sin_y)
+        call fmul                       ; vx sin yaw
+        push hl
+        ld l,(ix+25)
+        ld h,(ix+26)
+        ld de,(cos_y)
+        call fmul                       ; vz cos yaw
+        pop de
+        add hl,de
+        ld (gf_along),hl                ; along the view
+        ld l,(ix+23)
+        ld h,(ix+24)
+        ld de,(cos_y)
+        call fmul                       ; vx cos yaw
+        push hl
+        ld l,(ix+25)
+        ld h,(ix+26)
+        ld de,(sin_y)
+        call fmul                       ; vz sin yaw
+        pop de
+        ex de,hl
+        or a
+        sbc hl,de
+        ld (gf_across),hl               ; across it: + going right
+        call abs_hl
+        push hl
+        ld hl,(gf_along)
+        call abs_hl
+        pop de                          ; DE = |across|, HL = |along|
+        or a
+        sbc hl,de
+        jr nc,.fr                       ; mostly along (or still)
+        ld b,2                          ; side on
+        ld a,(gf_across+1)
+        bit 7,a
+        jr nz,.f                        ; going left: as drawn
+        ld a,2
+        ld (zface),a                    ; going right: mirrored
+        jr .f
+.fr:    ld b,0                          ; (towards the camera: its front)
+        ld hl,(gf_along)
+        bit 7,h
+        jr nz,.f
+        ld a,h
+        or l
+        jr z,.f
+        inc b                           ; away: its back
+.f:     ld a,(ix+15)
         cp ZT_BANSHEE
         ld a,ANIM_GHOST_FLOAT
         jr nz,.g
         ld a,ANIM_BANSHEE_FLOAT
-.g:     ld (fig_anim),a
+.g:     add a,b
+        ld (fig_anim),a
         ld a,(zanim)
         srl a
         srl a
@@ -1588,6 +1641,8 @@ zfig_sel:
         ASSERT ANIM_FAST_ZOMBIE_WALK_SIDE == ANIM_FAST_ZOMBIE_WALK_FRONT+1 && ANIM_FAST_ZOMBIE_WALK_REAR == ANIM_FAST_ZOMBIE_WALK_FRONT+2
         ASSERT ANIM_GHOUL_WALK_SIDE == ANIM_GHOUL_WALK_FRONT+1 && ANIM_GHOUL_WALK_REAR == ANIM_GHOUL_WALK_FRONT+2
         ASSERT ANIM_LICH_WALK_SIDE == ANIM_LICH_WALK_FRONT+1 && ANIM_LICH_WALK_REAR == ANIM_LICH_WALK_FRONT+2
+        ASSERT ANIM_GHOST_FLOAT_REAR == ANIM_GHOST_FLOAT+1 && ANIM_BANSHEE_FLOAT_REAR == ANIM_BANSHEE_FLOAT+1
+        ASSERT ANIM_GHOST_FLOAT_SIDE == ANIM_GHOST_FLOAT+2 && ANIM_BANSHEE_FLOAT_SIDE == ANIM_BANSHEE_FLOAT+2
         ASSERT (ZT_LICH & 1) && (ZT_FAST & 1) && !(ZT_GHOUL & 1)
 
 ;------------------------------------------------------------------------------
@@ -1628,6 +1683,8 @@ zi_left:    db 0                        ;   and zombies still to place
 zi_clus:    db 0                        ;   the wave's clusters (0: none)
 zombies:    ds NMON*ZREC
 zseed:      dw 1
+gf_along:   dw 0                        ; gfig_sel: its velocity along the view,
+gf_across:  dw 0                        ;   across it
 zanim:      db 0
 zwave_new:  db 0                        ; 1: a new wave began (spec_update)
 zc_x:       db 0                        ; zombie_cell: the cell being drawn

@@ -86,7 +86,7 @@ class PiC:
         self.slave, self.logf = slave, log
         self.proc = subprocess.Popen([build_c(), "--pipe", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, bufsize=1)
-        self.frames = self.errors = self.last_polys = 0
+        self.frames = self.errors = self.last_polys = self.last_sent = 0
         self.last_ms = 0.0
 
     def poll(self):
@@ -103,7 +103,8 @@ class PiC:
                 if self.logf:
                     self.logf(line[2:])
             elif line.startswith("R "):
-                what, frames, errors, ms, polys, figs, redo = line[2:].split("|")
+                what, frames, errors, ms, polys, figs, redo, sent = line[2:].split("|")
+                self.last_sent = int(sent)
                 self.frames, self.errors, self.last_ms, self.last_polys = int(frames), int(errors), float(ms), \
                     int(polys)
                 self.last_figs, self.last_redo = int(figs), int(redo)
@@ -164,6 +165,10 @@ class Pi:
     def logged(self, text):
         self.log.append(text)
 
+    def trouble(self):
+        """What it logged but the settings (which it says each time they come, quiet or not)"""
+        return [x for x in self.log if not x.startswith("settings: ")]
+
 
 def flips(cpu, n):
     """run n more Layer 2 flips; a frame may take the Z80's whole wait for the Pi (PI_WAIT_OUTER * 65536 polls)"""
@@ -199,8 +204,8 @@ def views(attach, after_start=None, c=False, args=()):
     sym = zp.sym
     with zp.SD() as sd:
         cpu = zp.machine(sd)
-        if "--fill" in args:
-            set_cfg(cpu, fill=1)        # (the Next says who draws: --fill alone is overridden)
+        if c:                           # (the Next says who draws: --fill alone is overridden)
+            set_cfg(cpu, fill=1 if "--fill" in args else 0)
         pi = Pi(cpu, c, args) if attach else None
         calls = [0]
         zp.start_game(cpu)
@@ -252,12 +257,15 @@ def test_mailbox_layout_matches():
                  "PIMB_FLAGS": mb.FLAGS, "PIMB_CAMERA": mb.CAMERA, "PIMB_TRIG": mb.TRIG,
                  "PIMB_HORIZON": mb.HORIZON, "PIMB_CANVAS_PAGE": mb.CANVAS_PAGE, "PIMB_GREY": mb.GREY,
                  "PIMB_SKY": mb.SKY, "PIMB_GROUND": mb.GROUND, "PIMB_DOT": mb.DOT, "PIMB_DOT_R": mb.DOT_R,
-                 "PIMB_FIG_PAGE": mb.FIG_PAGE, "PIMB_ZOMBIES_AT": mb.ZOMBIES_AT, "PIMB_HUMANS_AT": mb.HUMANS_AT,
-                 "PIMB_NMON": mb.NMON, "PIMB_ZREC": mb.ZREC, "PIMB_HUMAN_MAX": mb.HUMAN_MAX, "PIMB_HREC": mb.HREC,
+                 "PIMB_FIGS_LEN": mb.FIGS_LEN, "PIMB_LIST2": mb.LIST2, "PIMB_VIEW_SEQ": mb.VIEW_SEQ,
+                 "PIMB_ANIMS": mb.ANIMS, "PIMB_FIGS": mb.FIGS, "PIMB_DIRTY_N": mb.DIRTY_N,
+                 "PI_LIST_RECT": mb.LIST_RECT, "PI_LIST_SPR": mb.LIST_SPR, "PI_LIST_DEVIL": mb.LIST_DEVIL,
+                 "PI_LIST_PARTS": mb.LIST_PARTS, "PI_LIST_LINE": mb.LIST_LINE, "PI_LIST_SPANS": mb.LIST_SPANS,
                  "PI_FILL_MARK": mb.FILL_MARK, "PI_DOTS_MARK": mb.DOTS_MARK, "PI_LIST_STRIP": mb.LIST_STRIP,
                  "PI_LIST_DOTS": mb.LIST_DOTS, "PIMB_CFG_SEQ": mb.CFG_SEQ, "PIMB_CFG_UP": mb.CFG_UP,
                  "PIMB_CFG_DOWN": mb.CFG_DOWN, "PIMB_CFG_QUIET": mb.CFG_QUIET, "PIMB_CFG_FILL": mb.CFG_FILL,
-                 "PIMB_MODE": mb.MODE, "PIMB_MAP_VER": mb.MAP_VER, "PIMB_FIGS_SEQ": mb.FIGS_SEQ,
+                 "PIMB_MODE": mb.MODE, "PIMB_CLEARED": mb.CLEARED, "PIMB_DIRTY_PAGE": mb.DIRTY_PAGE,
+                 "PIMB_DIRTY": mb.DIRTY, "PIMB_LIST_MAX": mb.LIST_MAX, "PIMB_MAP_VER": mb.MAP_VER, "PIMB_FIGS_SEQ": mb.FIGS_SEQ,
                  "PIMB_LIST_LEN": mb.LIST_LEN, "PIMB_STATS": mb.STATS, "PIMB_LIST": mb.LIST, "PIMB_SIZE": mb.SIZE,
                  "PI_VERSION": mb.VERSION, "PI_CMD_DRAW": mb.CMD_DRAW, "PI_CMD_WAIT": mb.CMD_WAIT,
                  "PI_ST_READY": mb.ST_READY, "PI_ST_BUSY": mb.ST_BUSY, "PI_ST_DONE": mb.ST_DONE,
@@ -306,7 +314,7 @@ def test_pi_draws_as_the_z80():
     pics, times, pi, z80, done = with_build(NEX, SYM, lambda: views(True))
     ref_pics, ref_times = ref()
     a = pi.accel
-    zp.check(not pi.log, "the Pi logged: " + " / ".join(pi.log)[:2000])
+    zp.check(not pi.trouble(), "the Pi logged: " + " / ".join(pi.log)[:2000])
     zp.check("attached" in pi.seen, "the Pi never attached")
     zp.check(a.errors == 0, f"{a.errors} errors")
     zp.check(not any(z80), f"draw_city ran in views {[i for i, n in enumerate(z80) if n]}")
@@ -338,7 +346,7 @@ def test_c_draws_as_the_python():
     pics, times, pi, z80, done = with_build(NEX, SYM, lambda: views(True, c=True,
                                                                     args=["--no-cull", "--z80-trig"]))
     a = pi.accel
-    zp.check(not pi.log, "the C logged: " + " / ".join(pi.log)[:2000])
+    zp.check(not pi.trouble(), "the C logged: " + " / ".join(pi.log)[:2000])
     zp.check("attached" in pi.seen, "the C never attached")
     zp.check(a.errors == 0, f"{a.errors} errors")
     zp.check(not any(z80), f"draw_city ran in views {[i for i, n in enumerate(z80) if n]}")
@@ -435,19 +443,30 @@ def compare_views(pics, ref_pics, label):
 def c_views(args):
     """the ten views with pi/c drawing the view, with these options; (pictures, times, the Pi, draw_city calls)"""
     pics, times, pi, z80, done = with_build(NEX, SYM, lambda: views(True, c=True, args=args))
-    zp.check(not pi.log, "the C logged: " + " / ".join(pi.log)[:2000])
+    zp.check(not pi.trouble(), "the C logged: " + " / ".join(pi.log)[:2000])
     zp.check(pi.accel.errors == 0, f"{pi.accel.errors} errors")
     zp.check(not any(z80), f"draw_city ran in views {[i for i, n in enumerate(z80) if n]}")
     zp.check(done >= len(tr.VIEWS), f"only {done} frames the Pi's")
     return pics, times, pi
 
 
+def moved(p, q, dot):
+    """the pixels of p that aren't q's, nor a dot's, nor a figure's a pixel over (the Pi places the figures from the
+    camera's fraction, the Z80 in whole steps): neither colour next to the other picture's"""
+    def near(a, pic, k):
+        x, y = k & 255, k >> 8
+        return any(pic[j << 8 | i] == a for j in range(max(0, y - 1), min(128, y + 2))
+                   for i in range(max(0, x - 1), min(256, x + 2)))
+    return [k for k in range(256 * 128) if p[k] != q[k] and p[k] != dot and q[k] != dot
+            and not (near(p[k], q, k) and near(q[k], p, k))]
+
+
 def test_c_culls():
     """pi/c's default, the maths and the occlusion (the Z80 trig, to compare): the Z80 draws the view from a list of
     only what shows: the street dots (where the Pi puts them: a pixel off the Z80's at most), then each visible
     polygon as strips of its own pixels (filled from TA / TB, no edges walked, nothing twice) and the figures not
-    wholly hidden; each picture the one the Z80 makes from the Python's whole list but for the dots, its frame time
-    down. With --no-strips the visible polygons whole, the same pictures."""
+    wholly hidden; each picture the one the Z80 makes from the Python's whole list but for the dots and a figure's
+    place (a pixel at most: moved), its frame time down. With --no-strips the visible polygons whole, the same pictures."""
     if not have_sjasm():
         return
     if not build_c():
@@ -460,8 +479,9 @@ def test_c_culls():
         n = 256 * 128
         for i, (p, q) in enumerate(zip(pics, py_pics)):
             diff = [k for k in range(n) if p[k] != q[k]]
-            bad = [k for k in diff if p[k] != dot and q[k] != dot]
-            zp.check(not bad, f"{args} view {i}: {len(bad)} pixels differ, not dots, e.g. {bad[:3]}")
+            bad = moved(p, q, dot)
+            zp.check(not bad, f"{args} view {i}: {len(bad)} pixels differ, not dots nor a figure's a pixel over, "
+                     f"e.g. {bad[:3]}")
             zp.check(len(diff) <= 64, f"{args} view {i}: {len(diff)} dot pixels differ")
         zp.note(f"{args}: Z80 frame time, all views: {sum(py_times):,} -> {sum(times):,} T "
                 f"({100 * (sum(times) - sum(py_times)) / sum(py_times):+.1f}%); fill_poly calls "
@@ -576,7 +596,7 @@ def test_timeout_and_back():
             zp.check(main(cpu, "pi_frames") == done, "the Pi was used before PI_RETRY_FRAMES")
             flips(cpu, sym["PI_RETRY_FRAMES"] + 2)
             zp.check(main(cpu, "pi_frames") > done, "the Pi wasn't used again")
-            zp.check(pi.accel.errors == 0 and not pi.log, f"errors: {pi.log}")
+            zp.check(pi.accel.errors == 0 and not pi.trouble(), f"errors: {pi.log}")
     with_build(NEX, SYM, go)
 
 
@@ -788,11 +808,11 @@ def test_c_map_copy():
         return views(True, after_start=knock(bump), c=c, args=["--z80-trig"] if c else ())
     py_pics = with_build(NEX, SYM, lambda: go(False, True))[0]
     pics, _, pi, _, _ = with_build(NEX, SYM, lambda: go(True, True))
-    zp.check(not pi.log and pi.accel.errors == 0, f"errors: {pi.log}")
+    zp.check(not pi.trouble() and pi.accel.errors == 0, f"errors: {pi.log}")
     dot = sym["DOT_COL"]
     bad = [i for i, (p, q) in enumerate(zip(pics, py_pics))
-           if any(a != b and a != dot and b != dot for a, b in zip(p, q))]
-    zp.check(not bad, f"views {bad} aren't the Python's (but for the dots) after the map changed")
+           if moved(p, q, dot)]
+    zp.check(not bad, f"views {bad} aren't the Python's (but for the dots, and a pixel's place) after the map changed")
     stale = with_build(NEX, SYM, lambda: go(True, False))[0]
     zp.check(stale[0] != py_pics[0], "the map copy was read again with no change counted (or the building "
              "isn't in view 0)")
@@ -819,8 +839,8 @@ def test_c_settings():
                 page = cpu.page(mb.MAILBOX_PAGE)
                 zp.check(page[mb.PRESENT] == mb.FILL_MARK, f"the mark {chr(page[mb.PRESENT])!r}, not F")
                 said = [m for m in pi.log if m.startswith("settings")]
-                zp.check(said and "reading at 2.50 MHz, writing at 3.00 MHz" in said[0] and "drawing the view"
-                         in said[0], f"the settings logged: {said}")
+                zp.check(said and "reading at 2.50 MHz, writing at 3.00 MHz" in said[-1] and "drawing the view"
+                         in said[-1], f"the settings logged: {said}")
                 main = cpu.page(sym["PAGE_MAIN"])
                 zp.check(main[sym["pi_skip"] - sym["MAIN_ADDR"]] or pi.accel.frames, "the Pi isn't drawing")
             finally:
@@ -830,7 +850,7 @@ def test_c_settings():
 
 def test_settings_menu():
     """The debug level select (key 9) on the PI_ACCEL build: cursor down to each of the Pi's settings, left / right
-    to change it (fill on, quiet off, reading 4 -> 6 MHz, writing 11 -> 10 MHz), the chosen line yellow; SPACE: the
+    to change it (fill off, on, A/B, on; quiet off; reading 4 -> 6 MHz, writing 11 -> 10 MHz), the chosen line yellow; SPACE: the
     level starts and pi_level sends them to the mailbox"""
     if not have_sjasm():
         return
@@ -851,7 +871,7 @@ def test_settings_menu():
             cpu.keys = {"9"}
             zp.run_until(cpu, lambda: dk.in_select(cpu), "the level select")
             dk.scans(cpu, "", 1)
-            for keys in (("DOWN", "RIGHT"), ("DOWN", "LEFT"), ("DOWN", "RIGHT", "RIGHT"), ("DOWN", "LEFT")):
+            for keys in (("DOWN", "LEFT", "RIGHT", "RIGHT", "LEFT"), ("DOWN", "LEFT"), ("DOWN", "RIGHT", "RIGHT"), ("DOWN", "LEFT")):
                 for k in keys:
                     dk.tap(cpu, k)
             zp.check(var("dls_item") == 4, f"the line chosen: {var('dls_item')}, not 4")
@@ -865,6 +885,481 @@ def test_settings_menu():
                     page[mb.CFG_DOWN] | page[mb.CFG_DOWN + 1] << 8)
             zp.check(sent == got, f"the mailbox's settings {sent}, not {got}")
     with_build(NEX, SYM, go)
+
+
+def log_key(pi):
+    """Key 9's menu in the game, D pressed (with a Pi that has a log, or none), then a setting changed and 9 to
+    carry on: (the file saved or None, the menu's last line after D, the shell)"""
+    import tempfile
+    import test_debug_keys as dk
+    import test_getlog as tg
+    sym = zp.sym
+    with zp.SD() as sd, tempfile.TemporaryDirectory() as ram:
+        with open(os.path.join(ram, "piaccel.log"), "w", newline="\n") as f:
+            f.write(tg.LOG)
+        cpu = zp.machine(sd)
+        zp.start_game(cpu)
+        zp.frames(cpu, 2)
+        font = [bytes(cpu.rd(sym["font8"] + c * 8 + k) for k in range(8)) for c in range(64)]
+
+        def line():
+            """The menu's last line, read off the ULA screen; and its colours"""
+            row, text = sym["DLS_ROW3"], ""
+            at = sym["ULA_BMP"] + (row & 24) * 256 + (row & 7) * 32 + sym["DLS_COL2"]
+            for k in range(sym["DLS_W3"]):
+                text += chr(32 + font.index(bytes(cpu.rd(at + k + 256 * y) for y in range(8))))
+            return text.strip(), {cpu.rd(sym["ULA_ATTR"] + row * 32 + sym["DLS_COL2"] + k) for k in range(sym["DLS_W3"])}
+
+        cpu.keys = {"9"}
+        zp.run_until(cpu, lambda: dk.in_select(cpu), "the level select")
+        dk.scans(cpu, "", 1)
+        zp.check(line()[0] == "D: SAVE THE PI LOG TO SD CARD", f"the menu's last line: {line()[0]!r}")
+        shell = cpu.uart = tg.Shell(cpu, 576000, ram, spoil=(2,)) if pi else None
+        cpu.page(mb.MAILBOX_PAGE)[mb.PRESENT] = mb.FILL_MARK    # (a Pi had joined)
+        cpu.keys = {"D"}
+        zp.run_until(cpu, lambda: cpu.pc == sym["pi_log_key"], "D")
+        cpu.keys = set()
+        slot0 = cpu.mmu[0], cpu.mmu[1], cpu.mmu[2], cpu.mmu[3], cpu.mmu[4], cpu.mmu[5]
+        zp.run_until(cpu, lambda: cpu.pc == sym["kbd_scan"], "the menu again", limit=3_000_000_000)
+        zp.check((*slot0, sym["PAGE_WEAPONS"], sym["PAGE_INPUT"]) == tuple(cpu.mmu), f"the pages after: {cpu.mmu}")
+        zp.check(cpu.iff, "interrupts left off")
+        zp.check(not getattr(cpu, "esx_files", {}), "a file left open")
+        said, _ = line()
+        cpu.page(mb.MAILBOX_PAGE)[mb.PRESENT] = 0       # (none is really there to wait for)
+        dk.tap(cpu, "RIGHT")            # the menu still works: the level, and the line as it was
+        zp.check(cpu.rd(sym["dls_level"]) == cpu.rd(sym["level"]) + 2, "the menu's level didn't change")
+        zp.check(line()[0].startswith("D: SAVE"), f"the line after a change: {line()[0]!r}")
+        cpu.keys = {"9"}
+        zp.run_until(cpu, lambda: cpu.pc == sym["clock_reset"], "9: back to the game")
+        cpu.keys = set()
+        zp.check(line() == ("", {sym["VIEW_ATTR"]}), f"the line not cleared: {line()}")
+        zp.frames(cpu, 3)
+        path = os.path.join(cpu.esx_root, "PIACCEL.LOG")
+        data = open(path, "rb").read() if os.path.exists(path) else None
+        return data, said, shell
+
+
+def test_log_key():
+    """D in key 9's menu saves the Pi's log to the SD card (pi_logkey.asm), a part spoiled on the way asked for
+    again, never more than the UART holds, and the game carries on; with no Pi it says so and saves nothing"""
+    if not have_sjasm():
+        return
+
+    def go():
+        import test_getlog as tg
+        if tg.bash():
+            data, said, shell = log_key(True)
+            zp.check(said == "SAVED: SD CARD'S /PIACCEL.LOG", f"it said {said!r}")
+            zp.check(data and tg.LOG.replace("\n", "\r\n").encode() in data, "the log isn't what's saved")
+            zp.check(shell.most <= 512, f"{shell.most} bytes at once: over the UART's 512")
+        else:
+            zp.note("no shell: only without a Pi")
+        data, said, _ = log_key(False)
+        zp.check(said == "NO ANSWER FROM THE PI" and data is None, f"no Pi: it said {said!r}")
+    with_build(NEX, SYM, go)
+
+
+def test_log_key_turns_timing_on():
+    """D with a Pi drawing but quiet (the defaults): the file has the game's counts and says there are no times,
+    PI FILL goes to A/B, shown and sent; the game played on, D again: the file has both ways' frame times"""
+    if not have_sjasm():
+        return
+    import test_getlog as tg
+    if not build_c() or not tg.bash():
+        zp.note("no gcc or no shell: skipped")
+        return
+
+    def go():
+        import tempfile
+        import test_debug_keys as dk
+        sym = zp.sym
+        with zp.SD() as sd, tempfile.TemporaryDirectory() as ram:
+            cpu = zp.machine(sd)
+            pi = Pi(cpu, c=True, args=["--turn-frames", "12", "--quiet-frames", "8"])
+            cpu.uart = tg.Shell(cpu, 576000, ram)
+
+            def save(again=False):
+                """9, D, 9: the file"""
+                with open(os.path.join(ram, "piaccel.log"), "w", newline="\n") as f:
+                    f.write("".join(x + "\n" for x in pi.log))
+                cpu.keys = {"9"}
+                zp.run_until(cpu, lambda: dk.in_select(cpu), "the menu")
+                dk.scans(cpu, "", 1)
+                cpu.keys = {"D"}
+                zp.run_until(cpu, lambda: cpu.pc == sym["pi_log_key"], "D")
+                cpu.keys = set()
+                zp.run_until(cpu, lambda: cpu.pc == sym["kbd_scan"], "the menu again", limit=3_000_000_000)
+                dk.scans(cpu, "", 1)
+                if again:                       # D again, the menu still open: nothing asked of the Pi
+                    asks = cpu.uart.answers
+                    dk.tap(cpu, "D")
+                    zp.check(cpu.uart.answers == asks, "D again without playing fetched the log again")
+                cpu.keys = {"9"}
+                zp.run_until(cpu, lambda: cpu.pc == sym["clock_reset"], "9: back to the game")
+                cpu.keys = set()
+                flips(cpu, 2)
+                with open(os.path.join(cpu.esx_root, "PIACCEL.LOG"), "rb") as f:
+                    return f.read().decode()
+            try:
+                zp.start_game(cpu)
+                flips(cpu, 24)
+                first = save(True)
+                game = [x for x in first.splitlines() if x.startswith("GAME: MARK F;")]
+                zp.check(game and "NO COMPARISON" in first and "Pi draws: 8 frames" in first, f"the first file: {first}")
+                nums = [int(x) for x in game[0].split("ERRORS: ")[1].split()]
+                zp.check(nums[:4] == [1, 1, 1, 1] and nums[4] >= 5 and nums[5] == 0 and nums[7] >= 5 and nums[8] == 0,
+                         f"the game's counts: {game[0]}")
+                zp.check(cpu.page(mb.MAILBOX_PAGE)[mb.CFG_FILL] == 2, "A/B not sent")
+                flips(cpu, 36)
+                second = save()
+                zp.check("Pi draws: " in second and "Pi's maths: " in second and "NO COMPARISON" not in second,
+                         f"the second file: {second}")
+                zp.note(game[0])
+            finally:
+                pi.accel.close()
+    with_build(NEX, SYM, go)
+
+
+def test_space_with_a_pi():
+    """SPACE in key 9's menu, the Pi half way through a frame: the level starts, the Pi takes the settings and goes
+    on drawing (2026-12: left waiting for that frame's figures, it never drew again)"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+
+    def go():
+        import test_debug_keys as dk
+        sym = zp.sym
+        with zp.SD() as sd:
+            cpu = zp.machine(sd)
+            pi = Pi(cpu, c=True, args=["--turn-frames", "12"])
+            try:
+                zp.start_game(cpu)
+                flips(cpu, 6)
+                cpu.keys = {"9"}
+                zp.run_until(cpu, lambda: dk.in_select(cpu), "the menu")
+                dk.scans(cpu, "", 1)
+                dk.tap(cpu, "DOWN")
+                dk.tap(cpu, "RIGHT")
+                dk.start_level(cpu)
+                before = cpu.rd(sym["pi_frames"])
+                flips(cpu, 36)
+                done = cpu.rd(sym["pi_frames"]) - before
+                zp.check(done >= 34, f"the Pi did {done} of 36 frames after SPACE")
+                turns = [x.split(":")[0] for x in pi.log if "fps)" in x]
+                zp.check(turns[:2] == ["Pi draws", "Pi's maths"], f"the log: {pi.log}")
+            finally:
+                pi.accel.close()
+    with_build(NEX, SYM, go)
+
+
+def test_settings_mid_level():
+    """Settings changed in key 9's menu go to the Pi when 9 closes it, the level carrying on: PI FILL A/B from the
+    default starts the log's turns; closed with nothing changed, nothing's sent"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+
+    def go():
+        import test_debug_keys as dk
+        sym = zp.sym
+        with zp.SD() as sd:
+            cpu = zp.machine(sd)
+            pi = Pi(cpu, c=True, args=["--turn-frames", "12"])
+            try:
+                zp.start_game(cpu)
+                flips(cpu, 4)
+                page = cpu.page(mb.MAILBOX_PAGE)
+
+                def menu(*keys):
+                    cpu.keys = {"9"}
+                    zp.run_until(cpu, lambda: dk.in_select(cpu), "the menu")
+                    dk.scans(cpu, "", 1)
+                    for k in keys:
+                        dk.tap(cpu, k)
+                    cpu.keys = {"9"}
+                    zp.run_until(cpu, lambda: cpu.pc == sym["clock_reset"], "9: back to the game")
+                    cpu.keys = set()
+                    flips(cpu, 2)       # (9 let go)
+                zp.check(pi.log and all(x.startswith("settings") and "quiet" in x for x in pi.log),
+                         f"the default log: {pi.log}")
+                seq = page[mb.CFG_SEQ]
+                menu()
+                zp.check(page[mb.CFG_SEQ] == seq, "nothing changed, but sent")
+                menu("DOWN", "RIGHT")
+                zp.check(page[mb.CFG_SEQ] == (seq + 1) & 255 and page[mb.CFG_FILL] == 2, "A/B not sent")
+                flips(cpu, 34)
+                turns = [x.split(":")[0] for x in pi.log if "fps)" in x]
+                zp.check(turns[:2] == ["Pi draws", "Pi's maths"], f"the log: {pi.log}")
+                zp.check(pi.accel.errors == 0, f"errors: {pi.log}")
+            finally:
+                pi.accel.close()
+    with_build(NEX, SYM, go)
+
+
+def delta_run(args):
+    """pi/c drawing the view (fill) with args: the game started, hovering with fire held for 8 frames (rounds over
+    the view), then turning and moving for 8: each frame's picture and the view bytes the Pi sent"""
+    sym = zp.sym
+    with zp.SD() as sd:
+        cpu = zp.machine(sd)
+        set_cfg(cpu, fill=1)
+        pi = Pi(cpu, c=True, args=args)
+        sent = []
+        step = cpu.stepi
+
+        def note():
+            step()
+        try:
+            zp.start_game(cpu)
+            flips(cpu, 2)
+            pics = []
+            for k in range(16):
+                if k < 8:
+                    cpu.keys = {" "}                    # fire: rounds drawn over the Pi's view
+                else:
+                    cpu.keys = {"o"}                    # (turning)
+                    x = cpu.rd(sym["cam_x"] + 1) | cpu.rd(sym["cam_x"] + 2) << 8
+                    x += 40
+                    cpu.wr(sym["cam_x"] + 1, x & 255)
+                    cpu.wr(sym["cam_x"] + 2, x >> 8)
+                flips(cpu, 1)
+                shown = cpu.nextreg.get(0x12, 0) * 2
+                pics.append(b"".join(bytes(cpu.page(shown + i)) for i in range(4)))
+                sent.append(pi.accel.last_sent)
+            cpu.keys = set()
+            return pics, sent, pi
+        finally:
+            pi.accel.close()
+
+
+def test_c_delta():
+    """pi/c drawing the view sends only what changed (its copy of each buffer; the Next's DMA clearing a buffer it
+    doesn't know; the rows the Next drew on after it resent): every frame's picture exactly as with the whole view
+    sent each time (--no-delta), hovering with rounds flying and then turning and moving; and much less sent while
+    hovering"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    full, fsent, _ = with_build(NEX, SYM, lambda: delta_run(["--z80-trig", "--no-delta"]))
+    pics, sent, pi = with_build(NEX, SYM, lambda: delta_run(["--z80-trig"]))
+    zp.check(not pi.trouble() and pi.accel.errors == 0, f"errors: {pi.log}")
+    bad = [k for k, (p, q) in enumerate(zip(pics, full)) if p != q]
+    zp.check(not bad, f"frames {bad} differ from sending the whole view")
+    zp.note(f"view bytes sent a frame: whole {fsent}; delta {sent}")
+    hover = sent[2:8]
+    zp.check(max(hover) < 32768 // 3, f"hovering, still {max(hover)} bytes a frame")
+
+
+NEX_HW, SYM_HW = (os.path.join(zp.ROOT, "tests", "pihw" + e) for e in (".nex", ".sym"))
+_built_hw = []
+
+
+def build_hw():
+    """tests/pihw.nex: PI_ACCEL and REAL_HARDWARE (DMA+), what runs on the Next"""
+    if not _built_hw:
+        r = subprocess.run([SJASM, "--zxnext", "--nologo", "-DPI_ACCEL", "-DREAL_HARDWARE", "-DTEST_PI",
+                            f"--sym={SYM_HW}", "zpolice.asm"], cwd=zp.ROOT, capture_output=True, text=True)
+        zp.check(r.returncode == 0, "the hardware build failed:\n" + r.stdout[-2000:] + r.stderr[-2000:])
+        _built_hw.append(1)
+
+
+def list_tags(page, at):
+    """what a list in the mailbox has (pi_draw.asm): {tag: how many}, polygons 0"""
+    n = {}
+    while page[at]:
+        t = page[at]
+        n[t if t >= 0x80 else 0] = n.get(t if t >= 0x80 else 0, 0) + 1
+        at += (2 + 2 * t if t < 0x80 else {0x80: 3, 0x81: 6, 0x84: 8, 0x85: 2, 0x87: 6}.get(t) or
+               (2 + 2 * page[at + 1] if t == 0x83 else 3 + 3 * page[at + 2] if t == 0x86 else 4 + 2 * page[at + 3]))
+    return n
+
+
+def records(cpu):
+    sym = zp.sym
+    page, at, size = cpu.page(sym["PAGE_ZOMBIE"]), sym["zombies"] - sym["ZOMBIE_ADDR"], sym["ZREC"]
+    return page, [at + k * size for k in range(sym["NMON"])]
+
+
+YAWS = [(0, 0), (3, 0), (6, 0), (9, 0), (9, 0), (9, 0), (9, -8), (12, -8), (250, 6), (244, 0), (238, 0), (232, 0)]
+
+
+def thick_of_it(cpu, k):
+    """the craft 3 cells south of where the monsters were thickest, turning and pitching"""
+    if k == 0:
+        page, recs = records(cpu)
+        cells = [(page[r + 1], page[r + 3]) for r in recs if page[r + 10] & 1]
+        cpu.at = max(cells, key=lambda c: sum(abs(c[0] - d[0]) <= 3 and abs(c[1] - d[1]) <= 3 for d in cells))
+    yaw, pitch = YAWS[k % 12]
+    zp.set_camera(cpu, (cpu.at[0] << 8 | 0x80) << 8, (max(1, cpu.at[1] - 3) << 8 | 0x80 + 20 * k) << 8, 40 + 6 * k, yaw,
+                  pitch)
+
+
+def the_big_one(kind, dists):
+    """the craft south of the level's monster of that type, dists[k] from it"""
+    def go(cpu, k):
+        sym = zp.sym
+        page, recs = records(cpu)
+        if k == 0 and kind == "ZT_DEVIL":       # its wave: the last
+            cpu.wr(sym["wave_number"], cpu.rd(sym["level_cur"] + sym["LV_WAVES"]) - 1)
+            for r in recs:
+                page[r + 10] = 0
+            zp.set_camera(cpu, 0x208000, 0x088000, 100)
+            flips(cpu, 2)
+        r = next(r for r in recs if page[r + 10] & 1 and page[r + 15] == sym[kind])
+        x, z = page[r] | page[r + 1] << 8, page[r + 2] | page[r + 3] << 8
+        zp.set_camera(cpu, x << 8, (z - dists[k % len(dists)]) << 8, 60, YAWS[k % 12][0] // 2 if k < 8 else 250, 0)
+    return go
+
+
+# (name, level, the weapon in the chosen slot, the camera, frames)
+SCENES = [("level 10", 10, "WPN_GUN", thick_of_it, 12), ("level 40", 40, "WPN_ROCKETS", thick_of_it, 12),
+          ("level 25", 25, "WPN_BOMB", thick_of_it, 12),
+          ("the lich", 36, "WPN_LASER", the_big_one("ZT_LICH", (300, 420, 420, 600, 900, 160)), 10),
+          ("the devil", 50, "WPN_MISSILE", the_big_one("ZT_DEVIL", (1000, 1000, 700, 700, 420, 1500)), 10)]
+
+
+def played_run(scene, args, fill=None):
+    """a scene played with fire held: each frame's view, the monsters' drawn marks (fig_seen: +31..33), what was in
+    the lists, the frames' T-states, and the Pi. Every frame starts from the same place whatever the Pi does: no
+    clock (zptest's clk_test), the camera set each frame"""
+    sym = zp.sym
+    name, level, weapon, camera, frames = scene
+    with zp.SD() as sd:
+        cpu = zp.machine(sd)
+        set_cfg(cpu, fill=("--fill" in args) if fill is None else fill, quiet=1 if fill is None else 0)
+        pi = Pi(cpu, c=True, args=args)
+        try:
+            zp.start_game(cpu, level)
+            slot = cpu.rd(sym["wpn_sel"])
+            cpu.wr(sym["wpn_slots"] + 2 * slot, sym[weapon])
+            cpu.wr(sym["wpn_slots"] + 2 * slot + 1, 200)
+            cpu.keys = {" "}
+            pics, seen, tags, times = [], [], {}, []
+            box = cpu.page(mb.MAILBOX_PAGE)
+            for k in range(frames):
+                camera(cpu, k)
+                t = cpu.t
+                flips(cpu, 1)
+                times.append(cpu.t - t)
+                shown = cpu.nextreg.get(0x12, 0) * 2
+                pics.append(b"".join(bytes(cpu.page(shown + i)) for i in range(4))[:256 * 128])
+                page, recs = records(cpu)
+                seen.append([bytes(page[r + 31:r + 34]) for r in recs])
+                at = box[mb.LIST2] | box[mb.LIST2 + 1] << 8 if box[mb.PRESENT] == mb.FILL_MARK else mb.LIST
+                for t, n in list_tags(box, at).items():
+                    tags[t] = tags.get(t, 0) + n
+            done = cpu.rd(sym["pi_frames"]) | cpu.rd(sym["pi_frames"] + 1) << 8
+            zp.check(pi.accel.errors == 0 and (fill is not None or not pi.trouble()),
+                     f"{name}: errors: {pi.log}")
+            zp.check(done >= frames, f"{name}: the Pi's frames {done} of {frames}")
+            return pics, seen, tags, times, pi
+        finally:
+            pi.accel.close()
+
+
+def test_c_played():
+    """Played scenes (monsters round the craft, the lich, the devil; each weapon; turning, pitching): the Pi's maths,
+    the figures, rounds and particles placed by the Pi, against the whole list, whose figures, rounds and particles
+    the Z80 places itself: nearly the same pictures (a pixel's rounding). And the Pi drawing the view, sending
+    only what changed, then what covers each figure: exactly the maths' pictures, every frame; on the hardware
+    build too (DMA+: the rectangles by dd_rect)"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    build_hw()
+    had = {}
+    for scene in SCENES:
+        name = scene[0]
+
+        def run(*args, build=(NEX, SYM)):
+            return with_build(*build, lambda: played_run(scene, ["--z80-trig", *args]))  # noqa: B023
+        z80 = run("--no-cull")
+        maths = run()
+        drawn = run("--fill", "--true-roofs")
+        hw = run("--fill", "--true-roofs", build=(NEX_HW, SYM_HW))
+        dot = zp.sym["DOT_COL"]
+        diff = [sum(a != b and a != dot and b != dot for a, b in zip(p, q)) for p, q in zip(maths[0], z80[0])]
+        what = {n: drawn[2].get(t, 0) for n, t in (("figures", 0x84), ("devil", 0x85), ("particles", 0x86),
+                                                   ("lines", 0x87), ("rects", 0x81), ("spans", 0x88))}
+        for n, v in what.items():
+            had[n] = had.get(n, 0) + v
+        zp.note(f"{name}: {what}; placed by the Pi, not the Z80: pixels differing a frame {diff}")
+        zp.note(f"{name}: mean frame, T: whole list {sum(z80[3]) // len(diff):,}, maths {sum(maths[3]) // len(diff):,}, "
+                f"drawn {sum(drawn[3]) // len(diff):,}, drawn (DMA+) {sum(hw[3]) // len(diff):,}")
+        zp.check(max(diff) < 600, f"{name}: up to {max(diff)} pixels differ from the Z80's")
+        for build, got in (("", drawn), (" on the hardware build", hw)):
+            bad = [(k, sum(a != b for a, b in zip(p, q))) for k, (p, q) in enumerate(zip(got[0], maths[0])) if p != q]
+            zp.check(not bad, f"{name}{build}: (frame, pixels) {bad} differ, drawn by the Pi, from its maths")
+            zp.check(got[1] == maths[1], f"{name}{build}: the monsters marked seen differ")
+    zp.check(all(had.values()), f"not every kind drawn: {had}")
+
+
+def test_c_compare():
+    """PI FILL at A/B (pi_cfg_fill 2): the Pi drawing the view, then its maths only, by turns (20 frames each here):
+    the picture the maths' every frame, over the changes too, and a line in the log for each turn, its way named,
+    whatever pi_cfg_quiet"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    name, level, weapon, camera, _ = SCENES[1]
+    scene = (name, level, weapon, camera, 50)
+
+    def run(args, fill):
+        return with_build(NEX, SYM, lambda: played_run(scene, ["--z80-trig", "--true-roofs", *args], fill))
+    maths = run([], 0)
+    pics, seen, _, _, pi = run(["--turn-frames", "20"], 2)
+    bad = [k for k, (p, q) in enumerate(zip(pics, maths[0])) if p != q]
+    zp.check(not bad, f"frames {bad} differ, comparing")
+    for line in pi.log:
+        zp.note(line)
+    turns = [x.split(":")[0] for x in pi.log if "fps" in x]
+    zp.check(turns == ["Pi draws", "Pi's maths"], f"the log's turns {turns}")
+
+
+def test_c_no_room():
+    """What doesn't fit: the view's list too short for its changes (--list-room: they go as pixels), and more lines
+    drawn over the view than the mailbox has boxes for (the whole view drawn again): the same pictures"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+
+    def run(scene, *args):
+        return with_build(NEX, SYM, lambda: played_run(scene, ["--z80-trig", "--true-roofs", *args]))
+    scene = SCENES[0]
+    maths, short = run(scene), run(scene, "--fill", "--list-room", "100")
+    zp.check(short[0] == maths[0], "with no room in the list the pictures differ")
+
+    def last_box(cpu, k):                       # the next line's box in the last place but one
+        camera(cpu, k)
+        if k == 0:
+            step = cpu.stepi
+
+            def stepi():
+                if cpu.pc == zp.sym["pi_box"] and cpu.rd(zp.sym["pi_mark"]):
+                    at = cpu.rd16(zp.sym["pi_boxp"])
+                    if at < 0x5FF8:
+                        cpu.wr16(zp.sym["pi_boxp"], 0x5FF8)
+                        counts.append(1)
+                step()
+            cpu.stepi = stepi
+    counts = []
+    camera = scene[3]
+    full = run((*scene[:3], last_box, scene[4]), "--fill")
+    zp.check(full[0] == maths[0], "with no more room for boxes the pictures differ")
+    zp.check(counts, "no line was boxed")
 
 
 def test_deploy():
@@ -911,6 +1406,60 @@ def test_deploy_no_pi():
             state = cpu.page(sym["PAGE_PIDEPLOY"])[sym["pd_state"] - sym["LOGIC_ADDR"]]
             zp.check(state == sym["PD_NO_PI"], f"pd_state {state}, not PD_NO_PI")
             zp.note(f"start-up with the probes: {(cpu.t - t0) / 28e6:.2f} s at 28 MHz")
+    with_build(NEX, SYM, go)
+
+
+def test_late_pi():
+    """The Pi still booting when the game starts: D in key 9's menu then finds it, sends its program and starts
+    it, and it draws from the next frame; or the next level's start does"""
+    if not have_sjasm():
+        return
+    if not os.path.exists(os.path.join(zp.ROOT, "pi", "bin", "piaccel")) or not build_c():
+        zp.note("no cross-compiled pi/bin/piaccel (Zig) or no gcc: skipped")
+        return
+
+    def late(by_key):
+        import test_debug_keys as dk
+        sym = zp.sym
+        with zp.SD() as sd:
+            cpu = zp.machine(sd)
+            box = cpu.page(sym["PAGE_PIDEPLOY"])
+            box[sym["pd_enable"] - sym["LOGIC_ADDR"]] = 1
+
+            def state():
+                return box[sym["pd_state"] - sym["LOGIC_ADDR"]]
+            pis = []
+            zp.run_until(cpu, lambda: zp.at_scan(cpu, sym["PAGE_MAINMENU"]), "the main menu", limit=3_000_000_000)
+            zp.check(state() == sym["PD_NO_PI"], f"no Pi yet, but pd_state {state()}")
+            if by_key:
+                zp.start_game(cpu)
+                zp.frames(cpu, 2)
+            cpu.uart = FakeAlpine(cpu, 576000, None, on_start=lambda: pis.append(Pi(cpu, c=True)))
+            try:
+                if by_key:
+                    cpu.keys = {"9"}
+                    zp.run_until(cpu, lambda: dk.in_select(cpu), "the menu")
+                    dk.scans(cpu, "", 1)
+                    cpu.keys = {"D"}
+                    zp.run_until(cpu, lambda: cpu.pc == sym["pi_log_key"], "D")
+                    cpu.keys = set()
+                    zp.run_until(cpu, lambda: cpu.pc == sym["kbd_scan"], "the menu again", limit=3_000_000_000)
+                    cpu.keys = {"9"}
+                    zp.run_until(cpu, lambda: cpu.pc == sym["clock_reset"], "9: back to the game")
+                    cpu.keys = set()
+                else:
+                    zp.start_game(cpu)
+                zp.check(state() == sym["PD_RUNNING"], f"pd_state {state()}, not running")
+                flips(cpu, 4)
+                done = cpu.rd(sym["pi_frames"])
+                zp.check(done >= 2 and not pis[0].trouble(), f"the Pi's frames: {done}; {pis[0].log}")
+            finally:
+                for pi in pis:
+                    pi.accel.close()
+
+    def go():
+        late(True)
+        late(False)
     with_build(NEX, SYM, go)
 
 

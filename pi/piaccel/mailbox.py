@@ -14,7 +14,7 @@ import struct
 
 MAILBOX_PAGE = 96                   # PAGE_PIACCEL
 MAGIC = b"ZPPI"
-VERSION = 1
+VERSION = 2
 
 MAGIC_AT = 0            # assembled
 VERSION_AT = 4          # assembled
@@ -48,20 +48,23 @@ TRIG = 44               # Z80, each frame: sin_y, cos_y, sin_p, cos_p, S7.8
 LIST_LEN = 52           # Pi: DW the list's bytes, its end mark included
 STATS = 54              # Pi: DW ms, DW frames, DW errors, DW polygons
 HTAB = 64               # Z80, each frame: htab, the 32 building heights (bank 5, where it is, is out of the Pi's reach)
-FIG_PAGE = 128          # assembled: the figures' records' page (PAGE_ZOMBIE), DW zombies' and humans' offsets
-ZOMBIES_AT = 129
-HUMANS_AT = 131
-NMON = 133              # assembled: NMON, ZREC, HUMAN_MAX, HREC
-ZREC = 134
-HUMAN_MAX = 135
-HREC = 136
 CFG_SEQ = 137           # Z80, each level: the settings' count (pi_level), then the settings:
 CFG_UP = 138            # DW the SPI clock reading the Next, MHz 8.8 (pi/c)
 CFG_DOWN = 140          # DW writing to it
 CFG_QUIET = 142         # 1: log nothing
 CFG_FILL = 143          # 1: the Pi draws the view (pi/c --fill)
 MODE = 144              # Z80, each frame: the Present mark it was posted under
-LIST = 160              # Pi: the list, to the end of the page
+CLEARED = 145           # Z80, each frame: 1 if it cleared this frame's buffer (DMA) before posting it
+FIGS_LEN = 146          # Z80, each frame: DW the bytes used at FIGS
+LIST2 = 148             # Pi (pi/c drawing): DW the second list's offset
+VIEW_SEQ = 150          # Pi (pi/c drawing): FrameSeq once the first list is there
+ANIMS = 151             # assembled: the figures' purposes (9), for pi/c
+FIGS = 0x1600           # Z80, each frame (pi/c): the figures, particles and rounds to place (pi_pack.asm)
+DIRTY_PAGE = 0x1E00     # Z80, each frame (pi/c drawing): the last frame's buffer, then how many boxes the Z80 drew
+DIRTY_N = 0x1E01        #   in over the Pi's view
+DIRTY = 0x1E04          #   and the boxes: x, y, x, y each
+LIST_MAX = FIGS         # the list ends before them
+LIST = 160              # Pi: the list (pi/c drawing: the first), to LIST_MAX
 SIZE = 0x2000
 HEADER = 160            # the bytes read each poll
 
@@ -80,6 +83,12 @@ LIST_END = 0            # the list's entries: n (1..127) a polygon (n, colour, n
 LIST_FIG = 0x80         # LIST_FIG, DW map index: a cell with figures, LIST_END
 LIST_STRIP = 0x82       # a strip: colour, first row, rows, then each row's left and right x (pi/c)
 LIST_DOTS = 0x83        # street dots: how many, then x, row each (pi/c)
+LIST_RECT = 0x81        # a rectangle: x, y, width, rows, colour (pi/c, as the rest)
+LIST_SPR = 0x84         # a figure placed: record, centre x, top row, rows, purpose, frame, colour
+LIST_DEVIL = 0x85       # the devil: its record
+LIST_PARTS = 0x86       # particles: pixels across, how many, then x, row, colour each
+LIST_LINE = 0x87        # a line: x, row, x, row, colour
+LIST_SPANS = 0x88       # as a strip
 
 ERR_INTERNAL = 1        # ERROR's codes: the maths failed,
 ERR_BAD_MAILBOX = 2     #   a value out of range,

@@ -38,14 +38,8 @@ devil_draw:
         ret z                           ; (its graphics aren't in yet)
         push ix
         push iy
+        call dv_work                    ; its work page in slot 2
     IFDEF REAL_HARDWARE
-        ld a,OCC_MMU                    ; its work page in slot 2 (the line, the
-        call read_nextreg               ; column tables), over the occlusion
-        ld (dv_occ),a                   ; page (it doesn't use it): put back
-        ld a,(gfx_keep)                 ; after
-        add a,PAGE_GFX0+DEVIL_FRAMES
-        ld (dv_wpg),a
-        nextreg OCC_MMU,a
         xor a
         ld (dv_run),a                   ; (no rows waiting for a copy)
         ld (dv_dma1),a
@@ -55,12 +49,27 @@ devil_draw:
         call dv_draw
     IFDEF REAL_HARDWARE
         call dv_flush                   ; (the last rows)
+    ENDIF
         ld a,(dv_occ)                   ; slot 2 as the drawing had it
         nextreg OCC_MMU,a
+    IFDEF REAL_HARDWARE
         call span_arm                   ; (the DMA as the faces' spans want it)
     ENDIF
         pop iy
         pop ix
+        ret
+
+; Its work page (after its frames: the extents, dv_ext; on the hardware the
+; line and the column tables too) into slot 2, over the occlusion page (the
+; devil doesn't use it): dv_occ the page there before, to put back
+dv_work:
+        ld a,OCC_MMU
+        call read_nextreg
+        ld (dv_occ),a
+        ld a,(gfx_keep)
+        add a,PAGE_GFX0+DEVIL_FRAMES
+        ld (dv_wpg),a
+        nextreg OCC_MMU,a
         ret
 
 dv_draw:
@@ -267,16 +276,17 @@ dv_draw:
         ld a,c
         and 3
         add a,a
+        add a,a
         ld b,a
         ld a,(ix+5)
-        and 1
+        and DEVIL_FRAMES_EACH-1
         add a,b
         ld (dv_fr),a                    ; (its opaque columns: dv_ext)
         ld hl,gfx_keep
         add a,(hl)
         add a,PAGE_GFX0
         nextreg LOGIC_MMU,a             ; at $C000
-        ASSERT DEVIL_FRAMES_EACH == 2
+        ASSERT DEVIL_FRAMES_EACH == 4
         ; the column tables: frame column (x - left) * 64 / w, from c0
         ld hl,(dv_c0)
         ld de,(dv_left)
@@ -683,14 +693,12 @@ DV_RUN_MAX  equ 32                      ; rows a copy at most (8K: the bus, the
                                         ; interrupt; docs/ZXNDDMA.md)
 DV_LINE     equ $4000                   ; in its work page (slot 2): the line,
 dv_ctab     equ $4100                   ;   the column tables
-dv_wpg:     db 0                        ; its work page (after its frames)
 dv_run:     db 0                        ; rows waiting for a copy,
 dv_dma1:    db 0                        ; 1: a copy sent this draw (short now)
 dv_ry:      db 0                        ;   from this one,
 dv_lsr:     db 0                        ;   the frame row in the line,
 dv_rx0:     dw 0                        ;   its first column,
 dv_rcnt:    dw 0                        ;   and how many
-dv_occ:     db 0                        ; slot 2's page before
 dv_viadma:  db 0                        ; 1: this draw by DMA+
 DV_DMA_H    equ 150                     ; (rows tall: the DMA+ way)
     ENDIF
@@ -728,10 +736,16 @@ dv_max:
 ;------------------------------------------------------------------------------
 ; Its graphics just loaded (devil_load, with this page mapped in slot 4):
 ; each frame row's first and last opaque columns (dv_ext; $FF: none), so a
-; row is drawn only between them.  Each frame through slot 0.
+; row is drawn only between them, in its work page (dv_work: slot 2, put
+; back after).  Each frame through slot 0.
 ;------------------------------------------------------------------------------
 dv_extents:
-        ld b,0                          ; the frame
+        call dv_work
+        call .all
+        ld a,(dv_occ)
+        nextreg OCC_MMU,a
+        ret
+.all:   ld b,0                          ; the frame
 .fr:    push bc
         ld a,(gfx_keep)
         add a,PAGE_GFX0
@@ -1177,5 +1191,11 @@ bp_ay:      dw 0
     IFNDEF REAL_HARDWARE
 dv_ctab:    ds 4*256                    ; the column tables (above)
     ENDIF
-dv_ext:     ds DEVIL_FRAMES*256         ; each frame row's first, last opaque
-                                        ; columns (dv_extents)
+dv_wpg:     db 0                        ; its work page (after its frames)
+dv_occ:     db 0                        ; slot 2's page before
+dv_ext      equ OCC_ADDR+$800           ; (its work page) each frame row's
+                                        ; first, last opaque columns (dv_extents)
+        ASSERT (dv_ext & $FF) == 0 && dv_ext+DEVIL_FRAMES*256 <= OCC_ADDR+MEMBANK_SIZE
+    IFDEF REAL_HARDWARE
+        ASSERT dv_ctab+4*256 <= dv_ext && DV_LINE+256 <= dv_ctab
+    ENDIF

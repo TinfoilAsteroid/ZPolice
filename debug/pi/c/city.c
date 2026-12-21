@@ -17,8 +17,6 @@
 #define WALK_R 320                       /* WALK_TRY's margin */
 #define BLD_R 256                        /* draw_bld's cull radius */
 #define SCREEN_W 256
-#define FIG_MARGIN 2                     /* a figure cell with no record found: this many cells round it, */
-#define FIG_TOP 2048                     /*   up to this far above the camera (flying ghosts, the devil) */
 #define FIG_PX 2                         /* a figure's rectangle: this many pixels more each side */
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -27,10 +25,6 @@
 /* a face's corners: index = x + 2 z + 4 top; faces -X, +X, -Z, +Z, roof */
 static const int FACES[5][4] = {{0, 2, 6, 4}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 3, 7, 6}, {4, 5, 7, 6}};
 static const int PLANES[5] = {1, 2, 4, 8, 16};   /* near, left, right, top, bottom */
-
-typedef struct {
-    double X, Y, Z;
-} P3;
 
 typedef struct {
     P3 p;
@@ -80,7 +74,7 @@ static void yaw_space(const View *v, double dx, double dz, double *X, double *Z1
     *Z1 = dx * v->sy + dz * v->cyw;
 }
 
-static P3 camera_space_d(const View *v, double x, double y, double z)
+P3 camera_space_d(const View *v, double x, double y, double z)
 {
     double X, Z1, dy = y - v->uy;
     yaw_space(v, x - v->ux, z - v->uz, &X, &Z1);
@@ -93,7 +87,7 @@ static P3 camera_space(const View *v, int x, int y, int z)
     return camera_space_d(v, x, y, z);
 }
 
-static int outcode(const View *v, P3 p)
+int outcode(const View *v, P3 p)
 {
     int oc = p.Z < v->nr ? 1 : 0;
     if (p.X < -p.Z)
@@ -107,7 +101,7 @@ static int outcode(const View *v, P3 p)
     return oc;
 }
 
-static double dist(const View *v, P3 p, int plane)
+double plane_dist(const View *v, P3 p, int plane)
 {
     switch (plane) {
     case 1: return p.Z - v->nr;
@@ -124,7 +118,7 @@ static int clampi(int a, int lo, int hi)
 }
 
 /* int(abs(a) * 128 / Z + 0.5) with a's sign, as city.py's project (kept in range before the conversion) */
-static int scaled(double a, double Z)
+int scaled(double a, double Z)
 {
     double m = fabs(a) * 128 / Z + 0.5;
     if (m > 1e6)
@@ -133,7 +127,7 @@ static int scaled(double a, double Z)
     return a >= 0 ? k : -k;
 }
 
-static void project(const View *v, P3 p, int on, uint8_t *xy)
+void project(const View *v, P3 p, int on, uint8_t *xy)
 {
     int x = 128 + scaled(p.X, p.Z);
     int y = v->cy - scaled(p.Y, p.Z);
@@ -153,10 +147,10 @@ static int clip(const View *v, V *poly, int n, int planes)
             continue;
         int m = 0;
         V s = poly[n - 1];
-        double sd = dist(v, s.p, plane);
+        double sd = plane_dist(v, s.p, plane);
         for (int k = 0; k < n; k++) {
             V e = poly[k];
-            double ed = dist(v, e.p, plane);
+            double ed = plane_dist(v, e.p, plane);
             if ((ed >= 0) != (sd >= 0)) {
                 double t = sd / (sd - ed);
                 P3 r = {s.p.X + (e.p.X - s.p.X) * t, s.p.Y + (e.p.Y - s.p.Y) * t, s.p.Z + (e.p.Z - s.p.Z) * t};
@@ -259,7 +253,7 @@ static void emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
 
 /* The screen rectangle of the box xa..xb, ya..yb, za..zb, into (lo, hi) as (x0, y0, x1, y1), widened; the
  * whole view if any of it is behind the near plane */
-static void box_rect(const View *v, double xa, double xb, double ya, double yb, double za, double zb, int *r)
+void box_rect(const View *v, double xa, double xb, double ya, double yb, double za, double zb, int *r)
 {
     double xs[2] = {xa, xb}, ys[2] = {ya, yb}, zs[2] = {za, zb};
     for (int k = 0; k < 8; k++) {
@@ -277,28 +271,6 @@ static void box_rect(const View *v, double xa, double xb, double ya, double yb, 
         if (x + FIG_PX > r[2]) r[2] = x + FIG_PX;
         if (y + FIG_PX > r[3]) r[3] = y + FIG_PX;
     }
-}
-
-/* A figure cell's rectangle on the screen at most: its figures' boxes (where they are, their height and width),
- * or with none found the box FIG_MARGIN cells round it, from the ground to FIG_TOP above the camera */
-static void fig_rect(const View *v, const City *c, int i, int j, Entry *e)
-{
-    int r[4] = {100000, 100000, -100000, -100000}, found = 0;
-    int cell = j * v->grid + i;
-    for (int k = 0; k < c->nfigs; k++) {
-        const Fig *f = &c->figs[k];
-        if (f->cell != cell)
-            continue;
-        box_rect(v, f->x - f->hw, f->x + f->hw, f->y, f->y + f->h, f->z - f->hw, f->z + f->hw, r);
-        found = 1;
-    }
-    if (!found)
-        box_rect(v, (i - FIG_MARGIN) * CELL, (i + 1 + FIG_MARGIN) * CELL, 0, (v->uy > 0 ? v->uy : 0) + FIG_TOP,
-                 (j - FIG_MARGIN) * CELL, (j + 1 + FIG_MARGIN) * CELL, r);
-    e->x0 = (uint8_t)clampi(r[0], 0, SCREEN_W - 1);
-    e->y0 = (uint8_t)clampi(r[1], 0, v->view_h - 1);
-    e->x1 = (uint8_t)clampi(r[2], 0, SCREEN_W - 1);
-    e->y1 = (uint8_t)clampi(r[3], 0, v->view_h - 1);
 }
 
 static void building(const View *v, const City *c, int i, int j, int byte, Frame *o)
@@ -404,7 +376,9 @@ void city_frame(const View *v, const City *c, Frame *o)
                 if (e) {
                     e->kind = E_FIG;
                     e->idx = (uint16_t)(j * v->grid + i);
-                    fig_rect(v, c, i, j, e);
+                    e->x0 = e->y0 = 0;   /* (its place isn't needed: the Z80 does it) */
+                    e->x1 = SCREEN_W - 1;
+                    e->y1 = (uint8_t)(v->view_h - 1);
                 }
             }
         }
@@ -457,32 +431,16 @@ void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf)
         buf[pts[k][1] * 256 + pts[k][0]] = (uint8_t)col;
 }
 
-void city_figs(const View *v, const City *c, const uint8_t *marks, Frame *o)
+int cell_ord(const View *v, const City *c, int i, int j)
 {
-    o->n = o->full = o->polys = 0;
-    int r = v->r, n = 2 * r + 1, g = v->grid;
-    for (int kj = 0; kj < n; kj++) {
-        int j = row_at(v->cz, r, kj);
-        for (int ki = 0; ki < n; ki++) {
-            int i = row_at(v->cx, r, ki);
-            cur_ord = kj * n + ki;
-            int byte = code_at(c, i, j);
-            if (byte < 0)
-                continue;
-            if (i != v->cx && walk_out(v, i, j))
-                continue;
-            if ((byte & CELL_CODE) == v->vd)
-                continue;
-            if (!marks[j * g + i])
-                continue;
-            Entry *e = add(o);
-            if (e) {
-                e->kind = E_FIG;
-                e->idx = (uint16_t)(j * g + i);
-                fig_rect(v, c, i, j, e);
-            }
-        }
-    }
+    int r = v->r, n = 2 * r + 1, di = i - v->cx, dj = j - v->cz;
+    if (di < -r || di > r || dj < -r || dj > r)
+        return -1;
+    int byte = code_at(c, i, j);
+    if (byte < 0 || (byte & CELL_CODE) == v->vd || (i != v->cx && walk_out(v, i, j)))
+        return -1;
+    int ki = di < 0 ? di + r : 2 * r - di, kj = dj < 0 ? dj + r : 2 * r - dj;   /* (row_at's k) */
+    return kj * n + ki;
 }
 
 void merge_figs(const Frame *b, const Frame *figs, Frame *out)

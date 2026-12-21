@@ -696,9 +696,13 @@ in flight wipes out the wave at once:
 **Key 9** picks a level (`debug_level_select`, zpolice.asm): LEVEL SELECT
 nn over the view, white on black like PAUSED, with "ARROWS: SET  SPACE: GO
 9: BACK" under it. Nothing moves meanwhile. In a PI_ACCEL build four more
-lines set the Pi's settings (`pi_cfg_*`, piaccel.asm), sent to the Pi at the
-next level's start: PI FILL ON / OFF, PI QUIET ON / OFF, PI READ nn MHZ and
+lines set the Pi's settings (`pi_cfg_*`, piaccel.asm), sent to the Pi when
+9 closes the menu, or at the next level's start: PI FILL OFF / ON / A/B (the two by turns,
+timed in the Pi's log: docs/PIACCEL.md), PI QUIET ON / OFF, PI READ nn MHZ and
 PI WRITE nn MHZ (1 to 28, the 8.8 values' whole MHz).
+* **D** (PI_ACCEL) saves the Pi's log to the SD card as `PIACCEL.LOG`, in the
+  root of drive D:, or of the SD card if there's no D: (`pi_logkey.asm`;
+  docs/PI_HOWTO.md). The box's last line shows its progress and how it ended.
 * It starts at the next level (50 on level 50).
 * **Cursor up / down** choose a line (yellow); **cursor left / right**
   change it: a number down / up (the level from 1 to 50, `LEVEL_LAST`; a
@@ -945,7 +949,7 @@ vision green at 25, night vision monochrome at 65, thermal at 85.
   reverse (−6) 1. Below 4 units a frame it's 0, as when a turn or climb
   bumps a wall. At 0 hit points it's destroyed (see "The VTOL destroyed").
 
-Turning (O/P) moves 1.5 angle units per frame (`YAW_RATE`, 8.8 fixed point,
+Turning (O/P) moves 1.125 angle units per frame (`YAW_RATE`, 8.8 fixed point,
 256 units = 360°). On the frame the key is first pressed it turns only
 1° (`YAW_FINE`, 0.711 units), so a tap gives a fine correction; held, the turn carries on at the full rate.
 
@@ -1078,7 +1082,7 @@ Inspired by *Defender*: humans wait around the city to be picked up.
   address (`$6000–$6FFF`), listed before the building so it's drawn after
   it.
 * The humans' code and records sit in the zombie page (slot 1), which is
-  always mapped; their graphics are the figures' (pages 38 on).
+  always mapped; their graphics are the figures' (pages 98 on).
 
 **Not yet:** shots don't hit humans.
 
@@ -2237,6 +2241,7 @@ of it. The game uses it for the VTOL's console (below).
 | `text.asm` | text screens (resident): `screen320` (a 320x256 screen's start), `menu_quiet`, `menu_print` and `menu_char` (the boxes over the game), `menu_frame`; `MENU_ATTR`, `MENU_TITLE`, `MENU_OK`, `MENU_BAD` |
 | `level_load.asm` | level loading (`PAGE_LEVEL`, page 30, game logic at `$C000`): `load_level` (A = level) reads `ZPDATA/LEVELnn.ZPL` and its city's `ZPDATA/CITYnn.ZPC` with the file handler: the record, the city bank, the level's map changes, the palette and sky colour, the draw distance |
 | `ZPDATA/` | the level and city data files, made by `gentables.py`: `LEVEL01`–`LEVEL50.ZPL`, `CITY01`–`CITY10.ZPC`. Copy beside `zpolice.nex` |
+| `getlog.asm`, `pi_getlog.asm`, `pi_logkey.asm`, `pi_uart.asm` | `getlog.nex`, a program of its own (`build.bat pi`, bundled in `debug/`): fetches `/ram/piaccel.log` from the Pi over its UART and saves it as `PIACCEL.LOG` on the SD card (docs/PI_HOWTO.md). `pi_getlog.asm` does the fetching, for it and for the game's own D key (key 9's menu: `pi_logkey.asm`, page 97); `pi_uart.asm` is the UART code under both and `pi_deploy.asm` |
 | `file_handler.asm` | SD card file handling (`PAGE_FILE`, page 16, at `$E000` in slot 7), general purpose over the esxDOS / NextZXOS API (`RST $08`): `fh_init`, `fh_open`, `fh_close`, `fh_read`, `fh_write`, `fh_seek`, `fh_size`, `fh_load`, `fh_save`, `fh_exists`, `fh_delete`. Carry set on error with A = the esxDOS error code. Each call pages the ROM into slots 0–1 for the `RST $08` (the divMMC only traps it then) and puts the game's pages back. Call from outside slot 7; names and buffers in `$4000`–`$DFFF`. The emulator (`tools/nexsim.py`) models these calls on a host folder (`cpu.esx_root`) |
 | `interrupts.asm` | interrupt mode 2 (page 7 after `map.asm`, always mapped): `im2_table`, 256 words at a 256-byte boundary all pointing at `im2_routine`, which sits at an address with equal high and low bytes (`$xyxy`) so any data-bus byte, odd or even, reaches it; `im2_init` (I = the table's high byte, `IM 2`), called by `start` after `init_audio`. `start` enables interrupts before the main menu. `im2_routine` (50 a second) switches to its own stack and, with the engines on, maps the audio page into slot 7 to play the engines and sound effects (`engine_tick`, `sfx_tick`: sound.asm), then puts back slot 7's page and the main code's selected NextReg. See "Sound effects" |
 | `sound.asm` | (in the audio page, `PAGE_AUDIO`) the sound players the interrupt calls with the page in slot 7: `engine_tick` (the engines, AY 1), `sfx_tick` and `sfx_voice` (the three effect voices), `isr_ay`. With `sfx_data.asm`, the sounds |
@@ -2612,8 +2617,8 @@ suit their distance.
   and packs them into `ZPDATA/SPRITES.ZPG`.
   * A figure without a file is made from the original stick figures, in
     colour, at 4 levels (16, 12, 8 and 4 rows high).
-  * Up to 58 pages of 8K (`GFX_PAGES_MAX`, pages 38 to 95). The last 10
-    (86-95) are shared with the load-out screen's background copy
+  * Up to 96 pages of 8K (`GFX_PAGES_MAX`, pages 98 to 193: a 2 MB Next). The last 10
+    (184-193) are shared with the load-out screen's background copy
     (`PAGE_L320_BG`): no figure is drawn on the menu screens. `shared_pg`
     says the copy has them; at a level's start, after its first frame,
     `wave_prepare` (zpolice.asm) shows PREPARE FOR COMBAT over the view for
@@ -2633,7 +2638,7 @@ suit their distance.
     drawn larger.
 * **In the game:**
   * **Loading:** at start-up `gfx_load` (`level_load.asm`) reads the file
-    into pages 38 on (`PAGE_GFX0`), each through slot 4, and checks it
+    into pages 98 on (`PAGE_GFX0`), each through slot 4, and checks it
     fits this game (magic, version, pages, purposes). Without it
     (`gfx_ok` 0) the figures aren't drawn.
   * **Drawing:** while the city is drawn, the graphics pages are mapped in

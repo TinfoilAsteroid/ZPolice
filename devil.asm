@@ -31,7 +31,7 @@
 ;     hit box DEVIL_HIT_R either side, DEVIL_H tall (weapons.asm).  Killed,
 ;     it sinks into the ground over DV_DIE_FR frames in fire, then it's gone.
 ; Its record, besides the zombies' fields: +4 heading (0 +z, 1 +x, 2 -z,
-; 3 -x), +5 its legs' frame, +7 1: stuck (nowhere to go), +11 the frame in
+; 3 -x), +5 its legs' frame (0-3: dv_leg), +7 1: stuck (nowhere to go), +11 the frame in
 ; its step, +16 mode (0 walking, GM_DYING), +17 frames left sinking,
 ; +21,+22 its feet (below the ground as it sinks), DV_EYES (0 resting,
 ; 1 charging) and DV_T0 (game_now when that began).
@@ -39,6 +39,7 @@
 
 DEVIL_HP        equ 10
 DV_STEP_FR      equ 24              ; frames a step
+        ASSERT DEVIL_FRAMES_EACH == 4   ; (+5: planted, a leg up, planted, the other)
 DV_MOVE_FR      equ 16              ; moving for this many of them
 DV_STEP_U       equ TILE_UNITS/2/DV_MOVE_FR     ; units a frame (half a tile a step)
         ASSERT DV_STEP_U * DV_MOVE_FR == TILE_UNITS/2
@@ -303,6 +304,8 @@ dv_walk:
         ret nc                          ; planted
         bit 0,(ix+7)
         ret nz                          ; stuck: nowhere to go
+        cp 1
+        call z,dv_leg                   ; the step begins: a leg up
         push af
         ld a,(ix+4)                     ; DV_STEP_U along its heading
         add a,a
@@ -324,9 +327,7 @@ dv_walk:
         cp DV_MOVE_FR
         ret nz
         ; the footfall
-        ld a,(ix+5)                     ; the other leg next
-        xor 1
-        ld (ix+5),a
+        call dv_leg                     ; both feet down
         ld a,(shake_t)                  ; the ground shakes
         or a
         jr nz,.sh
@@ -343,6 +344,17 @@ dv_walk:
         jp p,.p
         ld de,-DV_STEP_U
 .p:     add hl,de
+        ret
+
+; Devil IX's legs: the next frame of its walk (+5, 0-3: tools/devilart.py),
+; as a step begins and at its footfall.  Preserves A.
+dv_leg:
+        push af
+        ld a,(ix+5)
+        inc a
+        and DEVIL_FRAMES_EACH-1
+        ld (ix+5),a
+        pop af
         ret
 
 ; In a cell's middle: after the VTOL.  The heading to the neighbouring cell

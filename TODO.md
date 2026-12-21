@@ -171,10 +171,13 @@ edges a pixel out).
   each polygon's own pixels, filled from TA / TB (no edges, no overdraw);
   the street dots from the Pi. The Next's frame 28.9 -> 20.1 ms in the
   emulator.
-- [ ] The Pi projecting the figures, rounds and explosions (screen place,
-  scale, frame): profiled at about 1 ms of the Next's 20 ms frame, so left
-  unless the hardware's log shows otherwise.
-- [ ] With --fill, send only what changed.
+- [x] (2026-12-20) The Pi projecting the figures, rounds and explosions: see
+  DONE.md and docs/PIACCEL.md.
+- [x] (2026-12-11) With the Pi drawing the view, only what changed sent
+  (its copy of each buffer; the Next's DMA clearing a buffer the Pi doesn't
+  know; the rows the Next drew on after it resent). Hovering ~5K a frame,
+  moving 10-16K, against 32K.
+- [ ] On hardware: the view bytes in the log, fill against the default.
 - [x] (2026-12-03) The Pi's settings on the Next (pi_cfg_up / _down MHz 8.8,
   4.0 and 11.0 (found on a real Next); _quiet; _fill), sent at each
   level's start.
@@ -381,4 +384,263 @@ then one constant: `ASSUMED_FPS`.
 - More in the level complete (to come).
 - A visible sky (`SKY_IS_WALL` off) to show each city's sky colour (also
   under Graphics).
- 
+
+## Fable Optimisations (2026-12-16, to action)
+
+A review of the whole frame, profiled in the emulator. The scenes: the 10
+render-test views, and two played ones (levels 10 and 40: in among 35-38
+monsters, firing, turning 3 steps of yaw a frame, 16 frames each). Items are
+numbered for reference; the suggested order is at the end.
+
+**How far to trust the numbers.** T-states of Z80 code are the emulator's
+count (exact, but with no wait states or interrupts). DMA time is nexsim's
+estimate. Link times are the bytes counted, divided by the real clocks (4 MHz
+reading, 11 MHz writing): they leave out the Pi's system calls and its own
+maths, which have not been measured. Every *saving* is an estimate until it is
+built and profiled again. Savings overlap, so they don't simply add up.
+1 ms = 28,000 T.
+
+### Where the frame went (before F2-F4 and F6)
+
+| Build | The Next's work a frame | Biggest parts |
+|---|---|---|
+| `hardware`, no Pi | 56-66 ms (15-18 fps) | draw_city 72-82% |
+| `hardware pi`, Pi's maths (`pi_cfg_fill` 0) | 18-26 ms | strips 28-45%, particles 12% |
+| `hardware pi`, Pi draws (`pi_cfg_fill` 1) | 10-18 ms | figures 20-31%, particles 15-20%, zombies 15-16% |
+
+With the Pi those are the Next's own times, without its wait for the Pi. The
+link, in the level 10 scene (the figures' records always cost about 2,000
+bytes of reading, 3.9 ms):
+
+| Mode | Scene | Sent by the Pi | At 11 MHz |
+|---|---|---|---|
+| Pi draws | hovering | 10.7K | 7.8 ms |
+| Pi draws | turning slowly | 28.7K | 20.9 ms |
+| Pi draws | turning faster | 25.9K | 18.9 ms |
+| Pi's maths | turning | 1.9-2.0K | 1.4 ms |
+
+So **when the Pi draws, the link is the limit, not the Z80**. Most of what it
+sends is already on the screen: hovering, 10,480 of 10,517 pixels; turning
+slowly, 19,600 of 28,100. Rough whole frames from these figures, taking 3 ms
+for the Pi's maths: Pi draws ~36 ms turning and ~23 ms hovering; Pi's maths
+~30 ms either way. The default (the Pi drawing) may well be the slower one in
+a turn: F1 settled it, after F2-F4 (2026-12-21, below).
+
+Also measured: overdraw without the Pi is only **1.26** (277,262 pixels filled
+for 220,537 covered; 82 of 353 faces end up wholly hidden). The occlusion cull
+already has most of the gain, so the "2-3x from drawing front to back" under
+"Projection optimisation" isn't there: at most ~4% of a frame. Not worth doing.
+
+### A. The Pi and the link (`hardware pi`)
+
+F1 to F3 and F6 are done, and F4's boxes: see DONE.md. **F1 on a real Next
+(2026-12-21): the Pi drawing 10.8 ms a frame (8.4-11.8), its maths only 26.2 ms
+(25.1-27.5), no errors**, so the Pi drawing stays the default (docs/PIACCEL.md).
+What's left:
+
+- [ ] **F4. The gunsight and the reticule as hardware sprites** (the rest of F4:
+  the Pi resends boxes now, not rows). It would save only the Z80's drawing,
+  ~3,600 T a frame (0.1 ms), and the sights would look a little different.
+- [ ] **F5. Rectangles in the Pi's list (`LIST_RECT`).** In the Pi's-maths mode
+  a wall goes as a left and right x for every row, which `pi_draw_list` copies
+  to TA / TB (29-65K T) and `fill_blocks` scans again to find the rectangle
+  the Pi knew all along (19-49K T). Send x, y, width, height, colour straight
+  to `dd_rect`; strips only for sloping rows. (The entry and its drawing are in
+  since F3, for the Pi drawing the view: only this mode's list is left.)
+  *Gain:* ~40-80K T, 1.5-3 ms (6-11% of that mode), and a shorter list.
+  *Effort:* small. To be looked at for how even the frame times are, not only the
+  mean: that mode is the slower one (F1), so it matters only when it's chosen.
+- [ ] **F7. Cheaper polling and fewer transfers.** To be looked at for steadier
+  frames (F1: the Pi drawing varied 8.4-11.8 ms with the view's changes).
+  - Each poll reads the whole header: 167 bytes, 0.33 ms at 4 MHz. Poll only
+    the few sequence and command bytes, then read the header once.
+    *Gain:* ~0.3-0.7 ms of waiting a frame.
+  - A view goes as 10 to 140 separate `ioctl`s, and the end of a frame as 5
+    more. Send them together: one `SPI_IOC_MESSAGE(n)` with `cs_change`
+    (within `bufsiz`), and the stats, error, DoneSeq and status placed next to
+    each other, status last. *Gain:* at a guessed 20-50 us a call, 1-5 ms
+    when turning; little now F3 is in (8 transfers a frame).
+  - `GAP` (24 bytes) is under 20 us of link: raise it to match the real cost
+    of a transfer (F1's log: a view of 0.55K takes 3.3 ms, 0.4 of it link).
+  - The Pi's clock governor on `performance`, and a real-time priority
+    (`SCHED_FIFO`) for piaccel; compare the view with its copy 32 bits at a
+    time, not a byte. *Gain:* unknown; the log will show it.
+- [ ] **F8. A third Layer 2 buffer (not needed now: F1 found the link isn't the limit).**
+  2 MB has room for 6 more pages (194-199 look free: check). The Pi sends the
+  next view while the Next draws the figures on this one, so a frame takes the
+  longer of the two, not their sum. *Gain:* ~5-8 ms a frame, for up to a frame
+  more lag on the controls: to be judged by flying it. *Effort:* medium.
+- [ ] **F9. The Pi draws the figures into the view.** The graphics
+  (67 pages, 536K) read once over the link, ~1.1 s at 4 MHz, or sent with the
+  program. Then no figure blits and no polygons redrawn over them, but the
+  figures move after the buildings are drawn, so their areas are sent last.
+  *Gain:* another ~1.5-3 ms. *Effort:* large.
+
+- [ ] **F25. Windows on the buildings, textured by the Pi** (a feature, not a
+  saving: it's here for what it costs). Only with the Pi drawing the view:
+  with the Pi's maths, or no Pi, the Z80 would have to fill them, too slowly.
+  Tried in a scratch copy of pi/c (perspective-correct windows 32 x 40 units,
+  none on the level's walls, left out where far off), sent through the delta
+  in the emulator:
+
+  | Scene | Flat, at 11 MHz | Windows |
+  |---|---|---|
+  | Level 10, hovering | 7.8 ms | 7.8 ms |
+  | Level 10, forward | 9.1 ms | 9.5 ms |
+  | Level 10, turning | 18.9-20.9 ms | 21.1-22.9 ms |
+  | Level 40, hovering, forward | 2.9, 6.4 ms | the same |
+  | Level 40, turning | 10.5-12.1 ms | 13.2-13.9 ms |
+
+  64 x 64 windows cost about the same. The whole view (32K, ~24 ms) is the
+  most it can ever be.
+  *Cost:* ~2-3 ms of link turning, and the Pi's own time (a guess: 2-3 ms on a
+  Pi Zero worked out for each pixel, under 1 ms stepped along the row). A
+  turning frame ~36 to ~38-40 ms (28 to 25-26 fps). *Effort:* medium.
+  - **To solve first:** the Z80 fills 3-5 polygons again in nearly every frame,
+    over the figures behind them (`encode_figs`), and flat: the windows would
+    vanish there, and the Pi's copy of the buffer would be wrong. Send textured
+    patches instead, only what covers the figures' rectangles (a guess: 1-2 ms
+    of link, less the Z80's fills saved). F9 would do away with it too.
+  - **It undoes F3 (done 2026-12-20):** turning in level 10 the changed runs go from ~850-900 to
+    ~3,500-3,600 a frame (~2,700 with 64 x 64 windows), ~13-20 ms of Z80
+    filling. With windows, F4 and F8 are the ones to do: they work with any
+    picture.
+
+### B. The game's logic and the HUD (every build)
+
+These are small, safe changes. They matter most with the Pi, where the Next's
+own frame is short: % below is of the Pi-draws frame (~490K T), then of the
+frame without the Pi (~1.7M T).
+
+One catch: F10, F11, F14 and `part_update` run while the Pi is working. In a
+frame where the Next is waiting for the Pi they save nothing that shows; the
+wait just gets longer. They count in the Pi's-maths mode, without the Pi, and
+in the Pi-draws mode once F2-F4 have cut the wait. F12, F13 (in part) and F15
+come after the wait, so they always count.
+
+- [ ] **F10. `zflags` only when a marked cell changes** (zombie.asm). It clears
+  and sets every monster's mark in `city_map`, and runs twice a frame (after
+  `zombie_update` and again after `spec_update`): 32-34K T. Drop the first
+  call, and first compare each record's cell (+1, +3) and active bit with its
+  mark (+19, +20): redo the marks only if one differs. Check nothing in
+  `spec_update` reads the marks. *Gain:* ~28K T, 1 ms (6% / 1.6%).
+- [ ] **F11. `draw_gauges` draws only the rows that changed** (hud.asm). 48 rows
+  x 24 pixels every frame, 27.7K T, though the bars rarely move more than a
+  pixel or two. Keep the last levels *for each of the two buffers* (and the
+  speed bar's colour) and redraw between old and new; all of it after a level
+  starts or the panel is redrawn. *Gain:* ~24K T, 0.9 ms (5% / 1.4%).
+- [ ] **F12. Particles** (`draw_particles`, `bul_cam`, city2.asm): ~3,800 T
+  each, ~24 alive while firing. In level flight skip the two height multiplies
+  (cosP is 1, sinP 0: ~350 T each particle); use F13's multiplies; reject by
+  depth before the full outcode; step rows with an unrolled plot per size, and
+  mark the rows dirty once a particle, not once a row.
+  *Gain:* ~30-40K T, 1.1-1.4 ms (7% / 2%). With the C Pi they're
+  placed there now (F6): only for the frames without one.
+- [ ] **F13. Multiply by the frame's sines with patched code** (`fmul`,
+  zpolice.asm). 190-400 calls a frame at ~170 T, most by sin_y, cos_y, sin_p
+  or cos_p, fixed for the frame. Four copies with the factor's size and sign
+  patched in by `setup_frame`, no `PUSH AF` (one path for each sign), and 1.0
+  / 0 patched to a straight copy / zero. Round as now (towards zero).
+  *Gain:* 40-70 T a call: 11-26K T (3% / 1.3%).
+- [ ] **F14. A zombie's step worked out once for each type** (`zcalc_step`,
+  zombie.asm). The same `fs_mul` is redone for all 30-35 walkers (~18K T with
+  it) for only four speeds. Four words set once a frame; each zombie only adds
+  its own fraction. *Gain:* ~14K T, 0.5 ms (3% / 0.8%).
+- [ ] **F15. Find a cell's monsters without walking all the records**
+  (`zombie_cell`: 48 records, ~4,300 T a cell, 9-21K T a frame). Copy the
+  active ones' cell x into a page-aligned array in the zflags pass and search
+  it with `CPIR`, checking z on a hit; or chain them by cell. Keep the order,
+  highest index first (`CPDR`). *Gain:* ~7-15K T (2-3% / 0.7%).
+- [ ] **F16. Odds and ends,** ~10-15K T together (2-3% / 0.7%):
+  - `vtol_ground`: ~3,000 T, three or so times a frame: its four offsets only
+    when the heading changes; the answer kept for the same place and heading.
+  - `lk_clear` (3.7K T) and `part_update` (13.6K T for 60 records, mostly
+    stepping with `IX`): stop at the last one alive; `INC L` through
+    page-aligned records.
+
+### C. The Z80's own city drawing (no Pi, and the fallback)
+
+% of a frame without the Pi. Each must leave the render test's ten views byte
+for byte the same.
+
+- [ ] **F17. Level flight: walls filled as rectangles directly** (`fill_poly`,
+  `walk_edge`, `fill_blocks`; hardware build). A wall's two upright edges are
+  written into TA / TB row by row (`walk_edge.vl`, 28-49K T) and compared row
+  by row (`fill_blocks.ext`, 25-59K T) to find a rectangle its corners give at
+  once: from the lower of the two tops to the higher of the two bottoms. Call
+  `dd_rect` for that and walk only the sloping rows above and below. Split it
+  at `DD_MAX_ROWS` as now. Off DMA+ the spans still save the vertical walk if
+  its loop is unrolled (11 T a row, not 24).
+  *Gain:* ~50-75K T (3-4.5%). *Effort:* medium.
+- [ ] **F18. `occ_record`: corners straight into the record** (city2.asm; the
+  open 5-11% item under Performance, now 4-5.4%, ~3,900 T a building). Build
+  the corners in the next free record in place of vtx, so nothing is copied
+  (the DMA copy and its set-up are ~900 T); keep the running min / max in
+  registers (`EXX`, `IXH` / `IXL`) in place of `o_xmin` etc. in memory, with
+  the 8 corners unrolled. *Gain:* ~40K T (2.4%). *Effort:* medium.
+- [ ] **F19. `draw_bld`: decide the faces before making the corners**
+  (city.asm, ~1,900 T a building besides its calls). Move the back-face and
+  `nb_cover` tests ahead of the VBOX code, so a building with nothing to show
+  stops sooner and only the corners in `bld_used` are made; do the four side
+  tests with the 8-bit cell numbers (cell_i against cx), not 16-bit world
+  coordinates. (The camera exactly on a grid line: check it draws the same.)
+  *Gain:* ~40K T (2.4%). *Effort:* medium.
+- [ ] **F20. Tighter edge and span loops** (mostly pitched views).
+  - `walk_edge`'s sloping loops unrolled 8 times: ~42 to ~31 T a row.
+  - `fs_loop` in the hardware build: physical DMA addresses, so no section
+    paging or `AND 31` a row, and the constant commands sent with `OUT (C),r`
+    from the alternate registers (12 T for 18).
+  *Gain:* ~13K + ~30K T (2.5% pitched, ~1% level). *Effort:* medium.
+- [ ] **F21. Walk only the cells in view** (`occ_row`, `WALK_TRY`: ~50K T, about
+  180 T for each of some 270 cells, most of them rejected). X and Z1 step
+  evenly along a row, so its first and last visible columns can be followed
+  from the row before (they move by a cell or two) and the rest never tried.
+  *Gain:* ~25K T (1.5%). *Effort:* medium; keep the order of the cells.
+- [ ] **F22. The street dots from a map of open corners** (`draw_dots`: 33-80K
+  T; the walk is 33-37K of it). 65 x 65 bytes, made when a level loads and
+  updated with `MAP_CHANGED`: one byte to test for each corner, not two cells
+  with two compares each. *Gain:* ~20-25K T (1.3%). *Effort:* small.
+- [ ] **F23. Division by reciprocal** (`div_frac`, ~1,050 T, 20-28 a frame, for
+  clipping). 16 steps of restoring division; a reciprocal from a table, two
+  or three `MUL`s and one correction step gives the same quotient in ~350 T.
+  Test it exhaustively on the PC against the old one, as `rcp8` is.
+  *Gain:* ~15-20K T (1%). *Effort:* small to medium.
+- [ ] **F24. Outcodes and the 3D clipper.** `calc_oc` is 338 T: shift the sign
+  bits into a register with no `PUSH HL` / `POP HL` (~230 T), taken with item
+  3 of "Projection optimisation". `plane_dist` (209 T, ~90 calls) works out
+  its plane by compares each time: patch the plane's own routine in once for
+  each `clip_poly`. *Gain:* ~15K + ~10K T (1.5%). *Effort:* small to medium.
+
+### What it should come to (estimates)
+
+The Next's own work a frame, without its wait for the Pi (which overlaps the
+game's logic), in the played scenes:
+
+| Build | Before | Now | After B (and F5) |
+|---|---|---|---|
+| Pi draws | 17-18 ms | 14 ms | ~11-12 ms |
+| Pi's maths | 22-26 ms | 18-23 ms | ~14-18 ms |
+| No Pi | 56-66 ms | the same | 45-54 ms (with C) |
+
+"Now" is measured in the emulator. The link is down from ~21 ms to ~1-2 ms a
+turning frame with the Pi drawing. The whole frame on a real Next (F1): 10.8 ms
+with the Pi drawing, 26.2 with its maths.
+
+### Suggested order
+
+1. F7 and F5, for steadier frames.
+2. F10, F11 and F14: small and low risk, ~2.4 ms.
+3. If windows (F25) are wanted, F8 with them.
+4. F15, F16; F12 and F13 for the frames without a Pi.
+5. Without the Pi: F17, F18, F19, then F20-F24 as wanted.
+6. F8 and F9 only if the numbers still call for them.
+
+Checks for each: tests/test_render.py (byte for byte), test_hardware.py,
+test_piaccel.py for part A (and the mailbox's version and layout, both
+sides), test_figures.py and test_devil.py for F6, F10, F14 and F15 (test_devil
+has two known failures with DEVIL_HP at 10). The routines F13, F23 and F24
+change are shared by the city, the figures and the weapons: run all the tests.
+
+Looked at and left: keeping SP borrowed over a whole polygon (the sound: see
+Performance); moving the game's logic to the Pi (the Next would have to wait
+for the answers, and it's about 6 ms now, ~4 ms after part B).

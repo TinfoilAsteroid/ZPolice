@@ -17,7 +17,8 @@ sending to the Pi; docs/PI_HOWTO.md).
                                           or zpolice_hw, _pi, _pihw: the build
                                           build.bat just made) and its .map
                                           and .sym (for CSpect's debugger),
-                                          ZPDATA, MANUAL.txt, pi (build.bat
+                                          ZPDATA, MANUAL.txt, pi, and with
+                                          _pi or _pihw getlog.nex (build.bat
                                           does this after every build without
                                           release)
 
@@ -108,6 +109,10 @@ def main(argv=sys.argv[1:]):
     with open(MANUAL, encoding="ascii") as src_f, \
             open(os.path.join(out, "MANUAL.txt"), "w", encoding="ascii", newline="\r\n") as f:
         f.write(src_f.read())
+    getlog = os.path.join(ROOT, "getlog.nex")       # (the Pi's log to the SD card: getlog.asm)
+    if out == DEBUG and name in ("zpolice_pi", "zpolice_pihw") and os.path.exists(getlog):
+        shutil.copy2(getlog, out)
+        extra.append("getlog.nex")
     npi = pi_files(out)
     print(f"wrote {out}: {name}.nex, {', '.join(extra + ['MANUAL.txt'])}, ZPDATA ({len(files)} files), "
           f"pi (piaccel.sh, {npi} source files)")

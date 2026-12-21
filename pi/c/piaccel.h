@@ -5,6 +5,7 @@
  *   spi.c        the transport on the Pi: /dev/spidev0.0 (Linux only)
  *   pipe.c       a transport over stdin / stdout, for the tests on a PC (tests/test_piaccel.py)
  *   city.c       the maths (city.py): which faces show, clipped and projected, back to front (entries)
+ *   figs.c       the figures, rounds and particles placed on the screen (as zombie.asm, city2.asm place them)
  *   fill.c       the polygons filled as the Z80's fill_poly fills them, into the shadow Layer 2, and the
  *                figures' list (each figure cell with the nearer polygons over it); or the whole list (--no-fill)
  *   accel.c      the handshake (accel.py): the mailbox, one poll at a time
@@ -39,7 +40,7 @@ Transport *pipe_open(void);
 
 typedef struct {
     Transport *t;
-    unsigned long commands, bytes;
+    unsigned long commands, bytes, rd_bytes, wr_bytes;   /* (reading: and the small commands) */
     uint32_t read_hz, write_hz;          /* the SPI clock reading (and for the small commands), writing */
 } PiDebug;
 
@@ -50,7 +51,7 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 
 /* ---- the mailbox (mailbox.py, piaccel.asm) ---- */
 #define MAILBOX_PAGE 96
-#define MB_VERSION 1
+#define MB_VERSION 2
 #define MB_MAGIC_AT 0
 #define MB_VERSION_AT 4
 #define MB_COMMAND 5
@@ -89,13 +90,37 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define MB_CFG_QUIET 142
 #define MB_CFG_FILL 143
 #define MB_MODE 144                      /* the Present mark the Z80 posted this frame under */
-#define MB_FIG_PAGE 128
-#define MB_ZOMBIES_AT 129
-#define MB_HUMANS_AT 131
-#define MB_NMON 133
-#define MB_ZREC 134
-#define MB_HUMAN_MAX 135
-#define MB_HREC 136
+#define MB_CLEARED 145                   /* 1: the Z80 cleared this frame's buffer (DMA) before posting it */
+#define MB_FIGS_LEN 146                  /* DW the bytes used at MB_FIGS */
+#define MB_LIST2 148                     /* DW (--fill) the second list's offset, then */
+#define MB_VIEW_SEQ 150                  /*   FrameSeq once the first is there */
+#define MB_ANIMS 151                     /* the figures' purposes: the first of each kind's (A_*) */
+#define MB_FIGS 0x1600                   /* the figures, particles and rounds (PIF_*, pi_pack.asm) */
+#define MB_FIGS_MAX 0x0800
+#define MB_DIRTY_PAGE 0x1E00             /* the last frame's buffer, then how many boxes the Z80 drew in after the
+                                          * Pi's lists, and (MB_DIRTY) each one's corners */
+#define MB_DIRTY_N 0x1E01
+#define MB_DIRTY 0x1E04
+#define MB_LIST_MAX MB_FIGS              /* (the lists end before them) */
+/* the block at MB_FIGS: a header, then the figures, the particles, the rounds */
+#define PIF_NFIG 0
+#define PIF_NPART 1
+#define PIF_NRND 2
+#define PIF_ZANIM 3
+#define PIF_HANIM 4
+#define PIF_COLS 5                       /* a rocket's colour, its trail's, a fireball's, its trail's */
+#define PIF_LENS 9                       /* a rocket's length, to its trail's end, a fireball's trail */
+#define PIF_MAX_H 12                     /* the tallest level, then the width bound (rows * it / 16 + 1) */
+#define PIF_HEIGHT 14                    /* a figure's height, a ghoul's, a lich's */
+#define PIF_RECS 18
+#define PIF_SIZE 16
+#define PIF_PSIZE 7
+#define PIF_RSIZE 14
+#define PIF_HUMAN 16
+#define PIR_LINE 0
+#define PIR_ROCKET 1
+#define PIR_BOMB 2
+#define PIR_FIREBALL 3
 #define MB_LIST 160
 #define MB_SIZE 0x2000
 #define MB_HEADER 160
@@ -110,9 +135,15 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define DOTS_MARK 'S'                    /* present, its list with the dots and strips (the default) */
 #define FLAG_WALL 1
 #define LIST_END 0
-#define LIST_FIG 0x80
+#define LIST_FIG 0x80                    /* a cell with figures (the whole list's) */
+#define LIST_RECT 0x81                   /* x, y, width (0: 256), rows (1-32), colour */
 #define LIST_STRIP 0x82                  /* colour, first row, rows, then each row's left and right x */
 #define LIST_DOTS 0x83                   /* how many (1-255), then x, row each */
+#define LIST_SPR 0x84                    /* a figure: record, centre x, top row, rows, purpose, frame, colour */
+#define LIST_DEVIL 0x85                  /* its record */
+#define LIST_PARTS 0x86                  /* pixels across, how many, then x, row, colour each */
+#define LIST_LINE 0x87                   /* x, row, x, row, colour */
+#define LIST_SPANS 0x88                  /* as a strip */
 #define ERR_INTERNAL 1
 #define ERR_BAD_MAILBOX 2
 #define ERR_LIST_FULL 3
@@ -120,8 +151,8 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 typedef struct {
     int grid, view_h, view_cy, nr, vd, flags, view_r;
     int horizon, canvas_page, grey, sky, ground, dot, dot_r;
-    int fig_page, zombies_at, humans_at, nmon, zrec, human_max, hrec;
-    int map_ver, figs_seq;
+    int map_ver, figs_seq, cleared, figs_len;
+    uint8_t anims[9];
     int map_page, map_at, col_at;
     uint32_t cam_x, cam_z;               /* world units * 256 (24 bits) */
     int cam_y, yaw, pitch, yaw_frac, pitch_frac;
@@ -141,34 +172,26 @@ typedef struct {
     double sy, cyw, sp, cp, cull_c;
 } View;
 
-/* a figure the Z80 draws (a monster, a human): where, how big, its cell (map index) */
-typedef struct {
-    double x, y, z;
-    int h, hw;                           /* its height, half its width (world units) */
-    int cell;
-} Fig;
-
 typedef struct {
     const View *v;
     const uint8_t *map;                  /* rows j0..j1, grid bytes each */
     const uint8_t *col;
     int j0, j1;
     const int *htab;
-    const Fig *figs;                     /* (figs: may be none, then each cell's bounds are generous) */
-    int nfigs;
 } City;
 
 #define MAXV 16                          /* a clipped face's corners: 4 + one a plane at most */
 #define MAX_ENTRIES 4096
 #define E_POLY 0
-#define E_FIG 1
+#define E_FIG 1                          /* a cell with figures (the whole list) */
+#define E_SPR 2                          /* a figure placed (figs.c) */
 
 typedef struct {
     uint8_t kind;                        /* E_POLY or E_FIG */
     uint8_t col, n, roof;                /* a polygon: its colour, corners, 1 if a roof */
     uint8_t pts[MAXV][2];
     uint8_t x0, x1, y0, y1;              /* the screen rectangle it covers (a figure cell: at most) */
-    uint16_t idx;                        /* a figure cell: its map index */
+    uint16_t idx;                        /* a figure cell: its map index; a figure: its place in placed[] */
     uint16_t ord;                        /* its cell's place in draw_cells' order (merging the figures in) */
     uint16_t id;                         /* a polygon: its place among the buildings (owner[] counts by it) */
 } Entry;
@@ -185,15 +208,49 @@ typedef struct {
 void view_init(View *v, const Header *h, int own_trig);
 /* The frame's entries, back to front, into f (f->e, f->cap set). */
 void city_frame(const View *v, const City *c, Frame *f);
-/* The figure cells only (marks: GRID x GRID, CELL_ZOMBIE / CELL_HUMAN where figures are), in their places in the
- * same order, into figs; then merge_figs: the buildings (b, from city_frame with no marks) and the figure cells
- * into out, each figure after its cell's building */
-void city_figs(const View *v, const City *c, const uint8_t *marks, Frame *figs);
+/* The buildings (b, from city_frame with no marks) and the figures (place_figs) into out, each figure after its
+ * cell's building */
 void merge_figs(const Frame *b, const Frame *figs, Frame *out);
+int cell_ord(const View *v, const City *c, int i, int j);   /* a cell's place in draw_cells' order, -1 not drawn */
 /* The street dots (draw_dots: each grid corner whose four cells are open, in view) into buf, colour col;
  * city_dots_list: their (x, y) into pts (at most max), how many */
 void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf);
 int city_dots_list(const View *v, const City *c, int dot_r, uint8_t (*pts)[2], int max);
+
+/* the projection, as the maths does it (figs.c) */
+typedef struct {
+    double X, Y, Z;
+} P3;
+P3 camera_space_d(const View *v, double x, double y, double z);
+int outcode(const View *v, P3 p);        /* 1 near, 2 left, 4 right, 8 top, 16 bottom: outside */
+double plane_dist(const View *v, P3 p, int plane);
+int scaled(double a, double Z);          /* a * 128 / Z, rounded */
+void project(const View *v, P3 p, int on, uint8_t *xy);
+void box_rect(const View *v, double xa, double xb, double ya, double yb, double za, double zb, int *r);
+
+/* ---- figs.c: what the Z80 packed at MB_FIGS, placed ---- */
+#define MAX_FIGS 96
+#define MAX_LINES 256
+#define MAX_PARTS 256
+typedef struct {
+    uint8_t out[8];                      /* its entry in the list */
+    int len;
+} Placed;
+typedef struct {
+    uint8_t x0, y0, x1, y1, col;
+} Line;
+typedef struct {
+    uint8_t size, x, y, col;
+} Part;
+typedef struct {
+    Placed placed[MAX_FIGS];
+    Line lines[MAX_LINES];
+    Part parts[MAX_PARTS];
+    int nlines, nparts;
+} Shots;
+/* block: h->figs_len bytes from MB_FIGS.  The figures as entries (E_SPR) into figs, in draw_cells' order; the rounds'
+ * lines and the particles into s */
+void place_figs(const View *v, const City *c, const Header *h, const uint8_t *block, Frame *figs, Shots *s);
 
 /* ---- fill.c ---- */
 /* The whole list, as the Z80 reads it (city.py's encode): length, or -1 too long, -2 a polygon of more than
@@ -202,21 +259,26 @@ int encode_list(const Frame *f, uint8_t *out, size_t cap);
 /* The polygons filled into buf (256 x view_h colours, the background already there), owner[] the entry that
  * drew each pixel last (+1; 0 the background); roofs in grey if grey >= 0 */
 void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *owner);
-/* The figures' list, with occlusion: the figure cells not wholly hidden, and the visible polygons after them
- * over them (the Z80 fills those again after the figure); length, or -1 / -2 as encode_list.  *figs, *polys:
- * how many of each went in */
-int encode_figs(const Frame *f, const Frame *b, int view_h, int grey, const uint16_t *owner, uint8_t *out,
-                size_t cap, int *figs, int *polys);
+/* The figures' list (--fill), with occlusion: each figure not wholly hidden, and after it what covers it: the pixels
+ * of its rectangle that nearer buildings own, as rectangles and spans in buf's colours.  Its length (no LIST_END), or
+ * -1 too long.  *figs, *redo: how many figures and other entries went in */
+int encode_figs(const Frame *figs, const Placed *placed, const Frame *b, int view_h, const uint8_t *buf,
+                const uint16_t *owner, uint8_t *out, size_t cap, int *nfigs, int *redo);
+/* What's marked in need (256 x view_h) as rectangles and spans in buf's colours; they may run over unmarked pixels of
+ * their own colour.  Rows of more than RAW_SPANS pieces are left out and marked in raw.  The length, or -1 */
+#define RAW_SPANS 20
+int encode_changes(const uint8_t *buf, const uint8_t *need, int view_h, uint8_t *raw, uint8_t *out, size_t cap,
+                   int *entries);
 /* The list without what's hidden, for the Z80 to draw it all: the polygons that own a pixel of the frame and the
- * figure cells not wholly covered by polygons after them, in order; length, or -1 / -2 as encode_list.  f: the
- * buildings and the figures; b: the buildings alone, as filled (owner[] counts by their ids) */
-int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
-                   int *figs, int *polys);
+ * figures not wholly covered by polygons after them, in order; its length (no LIST_END), or -1 / -2 as encode_list.
+ * f: the buildings and the figures; b: the buildings alone, as filled (owner[] counts by their ids) */
+int encode_visible(const Frame *f, const Placed *placed, const Frame *b, int view_h, const uint16_t *owner,
+                   uint8_t *out, size_t cap, int *figs, int *polys);
 /* As encode_visible, but each visible polygon as strips of only its own pixels (LIST_STRIP: rows of one span
  * each, from owner[]): the Z80 fills nothing twice and walks no edges.  -1 if it doesn't fit (then the polygons
  * instead) */
-int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
-                  int *figs, int *strips);
+int encode_strips(const Frame *f, const Placed *placed, const Frame *b, int view_h, const uint16_t *owner,
+                  uint8_t *out, size_t cap, int *figs, int *strips);
 
 /* ---- accel.c ---- */
 /* P_WAITING: a frame worked out, waiting for the view to be ready to draw into; P_LINK: the transport failed */
@@ -227,6 +289,8 @@ typedef struct {
     int fill;                            /* 1: draw the whole view into Layer 2 (--fill); 0: the list */
     int cull;                            /* 1: the list without what's hidden (the default; --no-cull: all) */
     int strips;                          /* 1: the visible polygons as strips of their own pixels (the default) */
+    int delta;                           /* 1: drawing the view, only what changed sent (the default) */
+    unsigned long last_sent;             /* the last frame's view bytes sent (the pixels, and the first list) */
     int grey_roofs;                      /* 1: the roofs grey (proof the Pi draws them) */
     int true_roofs;                      /* 1: never grey (--true-roofs: the tests' pictures) */
     int own_trig;                        /* 1: the Pi's own sines, cosines and the camera's fraction */
@@ -234,14 +298,25 @@ typedef struct {
     int pending, pend_seq;               /* the buildings worked out, waiting for the figures (FigsSeq) */
     int have_map, map_ver;               /* the map copied (whole, at map_ver) */
     int have_cfg, cfg_seq;               /* the Next's settings taken up (at cfg_seq) */
+    int quiet_frames;                    /* quiet: a line every so many frames all the same */
     int quiet;                           /* 1: no log of the frame times */
     unsigned long map_reads;             /* times the whole map was read */
     double t0;
     unsigned long frames, errors, pixels_bytes;
-    int last_figs, last_redo;            /* the last frame's figure cells and polygons in the list */
+    int last_figs, last_redo;            /* the last frame's figures in the list, and other entries (what covers
+                                          * them; not --fill: the strips or polygons) */
+    int last_changes;                    /* --fill: the first list's entries */
+    int list2;                           /* --fill: the second list's offset in the mailbox */
     double t_maths, t_send, t_figs;      /* the last frame's: stage A's maths, sending the view, stage B, ms */
     double last_ms;
     int last_polys;
+    /* the log: the frames timed since the last line (stat_add, stat_say); compare: drawing the view and the maths
+     * only by turns */
+    int compare, turn, turn_frames;
+    int list_room;                       /* the view's list at most, bytes (what's over: as pixels) */
+    int st_n, st_gaps, st_skip, st_seq;
+    double st_period, st_ms, st_maths, st_send, st_wait, st_figs, t_start, t_wait;
+    unsigned long st_rd, st_wr, st_sent, rd0, wr0;
     void (*log)(const char *text);
 } PiAccel;
 

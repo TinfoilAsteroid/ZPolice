@@ -44,7 +44,8 @@
 ;   zpolice_hw    REAL_HARDWARE: DMA+, core 3.03.00
 ;   zpolice_pihw  REAL_HARDWARE and PI_ACCEL: DMA+ and the Pi accelerator
 ;   zpolice_pi    PI_ACCEL only
-; and release_tmp/zpolice (RELEASE), tests/hw and tests/pi (the tests' own)
+; and release_tmp/zpolice (RELEASE), tests/hw, tests/pi and tests/pihw (the
+; tests' own)
     IFDEF RELEASE
         CSPECTMAP "release_tmp/zpolice.map"
     ELSE
@@ -52,7 +53,11 @@
         CSPECTMAP "tests/hw.map"          ; (tests/test_hardware.py's build)
      ELSE
       IFDEF TEST_PI
-        CSPECTMAP "tests/pi.map"          ; (tests/test_piaccel.py's build)
+        IFDEF REAL_HARDWARE
+        CSPECTMAP "tests/pihw.map"        ; (tests/test_piaccel.py's builds)
+        ELSE
+        CSPECTMAP "tests/pi.map"
+        ENDIF
       ELSE
        IFDEF REAL_HARDWARE
         IFDEF PI_ACCEL
@@ -213,7 +218,7 @@ VIEW_R          equ 8           ; most draw distance: buildings within +/- 8
 PMAX            equ 24          ; pitch limit (256 = 360 deg) - match gentables.py
 SPEED_MAX       equ 28          ; units/frame: 2.2 m/frame, ~31 m/s (110 km/h)
 SPEED_MIN       equ -6          ; reverse: 0.47 m/frame, ~6.6 m/s
-YAW_RATE        equ $0180       ; turn per frame, 8.8 fixed (1.5 units;
+YAW_RATE        equ $0120       ; turn per frame, 8.8 fixed (1.125 units;
                                 ; 256 units = 360 degrees)
 YAW_FINE        equ 256*256/360 ; the first frame of a turn: 1 degree
                                 ; (182: 0.711 units, 8.8 fixed)
@@ -1168,11 +1173,17 @@ next_level:
         cp (hl)
         jr nc,.wok
         ld (hl),a
-.wok:   nextreg CODE_MMU,PAGE_AUDIO     ; the engines on (audio.asm; the
+.wok:
+    IFDEF PI_ACCEL
+        nextreg LOGIC_MMU,PAGE_PIDEPLOY ; no Pi at start-up (still booting?):
+        call pi_deploy_again            ; looked for again (pi_deploy.asm)
+    ENDIF
+        nextreg CODE_MMU,PAGE_AUDIO     ; the engines on (audio.asm; the
         call engine_start               ; interrupt plays them)
         call base_init                  ; the pad and terrace, at full strength
         MAP_CHANGED                     ; (and the level's map: load_level)
     IFDEF PI_ACCEL
+        call pi_cancel                  ; (no frame left half done)
         call pi_level                   ; the Pi's settings (piaccel.asm)
     ENDIF
         nextreg LOGIC_MMU,PAGE_WEAPONS
@@ -1298,12 +1309,19 @@ main_loop:
     ELSE
         call draw_city                  ; also calls vtick once per building
     ENDIF
+    IFDEF PI_ACCEL
+        call pi_shots                   ; (both, unless in the Pi's list)
+    ELSE
         call draw_bullets               ; machine gun tracers
         call draw_particles             ; zombie bursts
+    ENDIF
         call draw_bolt                  ; the devil's lightning (city2.asm)
         call draw_storm                 ; and the storm after its death
         call draw_gunsight
         call draw_reticule              ; the missile lock (city2.asm)
+    IFDEF PI_ACCEL
+        call pi_end                     ; (what was drawn over the Pi's view)
+    ENDIF
         nextreg ULA_MMU,PAGE_ULA0       ; the ULA screen back at $8000
         nextreg CODE_MMU,PAGE_HUD       ; ULA HUD code at $E000
     IFNDEF PI_ACCEL
@@ -2025,16 +2043,18 @@ txt_pause_quit: db " X: QUIT, NO SAVE ", 0
 ; Pi's settings.  A box over the view, as PAUSED is, nothing moving:
 ;   LEVEL SELECT nn   from the next level (this one if the last), 1 to
 ;                     LEVEL_LAST
-;   PI FILL ON / OFF  pi_cfg_fill: the Pi draws the view, or the Next
+;   PI FILL ON / OFF  pi_cfg_fill: the Pi draws the view, or the Next (A/B:
+;                     by turns, each timed in the Pi's log)
 ;   PI QUIET ON / OFF pi_cfg_quiet: the Pi logs nothing, or its times
 ;   PI READ  nn MHZ   pi_cfg_up: the SPI clock, the Pi reading (1-28 MHz)
 ;   PI WRITE nn MHZ   pi_cfg_down: the Pi writing
 ; Cursor up / down choose a line (yellow), left / right change it (a number
-; down / up, held they repeat; a toggle off / on).  SPACE goes to the level
+; down / up, held they repeat; a toggle off / on, PI FILL off / on / A/B).  SPACE goes to the level
 ; shown: the load-out screen, then the level from its first wave (the Pi's
-; settings sent as it starts: pi_level).  9 carries on with this one (the
-; settings then go at the next level's start).  Needs the input page in
-; slot 7.
+; settings sent as it starts: pi_level).  9 carries on with this one (changed
+; settings sent then too: pi_changed).  D (PI_ACCEL) saves the Pi's
+; log to the SD card, PIACCEL.LOG (pi_logkey.asm).  Needs the input page in
+; slot 7, and the weapons page in slot 6 (its caller's).
 ;------------------------------------------------------------------------------
     IFDEF PI_ACCEL
 DLS_ITEMS       equ 5
@@ -2046,6 +2066,10 @@ DLS_COL         equ (32-DLS_W+1)/2  ; and the lines' column
 DLS_W           equ 19              ; each line's bytes: 18 characters, 0
 DLS_ROW2        equ DLS_ROW+DLS_ITEMS+1     ; the keys' line
 DLS_COL2        equ (32-(txt_dls_keys_end-txt_dls_keys))/2
+    IFDEF PI_ACCEL
+DLS_ROW3        equ DLS_ROW2+1          ; the log's line (pi_logkey.asm)
+DLS_W3          equ txt_dls_keys_end-txt_dls_keys-1
+    ENDIF
 DLS_REPEAT      equ 20              ; a key held: frames before repeating,
 DLS_RATE        equ 3               ; then a step every this many frames
 DLS_SEL_ATTR    equ 2<<3 | C_YEL    ; the line chosen: yellow on black
@@ -2069,6 +2093,17 @@ debug_level_select:
         ld hl,KB_SPACE                  ; go
         call key_code_pressed
         jp nz,.go
+    IFDEF PI_ACCEL
+        ld hl,KB_D                      ; the Pi's log to the SD card
+        call key_code_pressed
+        jr z,.nl
+        nextreg LOGIC_MMU,PAGE_PIDEPLOY
+        call pi_log_key                 ; (pi_logkey.asm)
+        nextreg LOGIC_MMU,PAGE_WEAPONS
+        nextreg CODE_MMU,PAGE_INPUT
+        jr .w
+.nl:
+    ENDIF
         ld hl,KB_UP                     ; the line above
         call key_code_pressed
         jr z,.nu
@@ -2104,9 +2139,15 @@ debug_level_select:
         ld (level),a
         ld a,1
         ld (resume_wave),a
+    IFDEF PI_ACCEL
+        call pi_cancel                  ; (the Pi's frame given up: left waiting
+    ENDIF                               ; for its figures it never drew again)
         ld sp,stack_top
         jp loadout_go
 .back:  call dls_clear                  ; the box gone: the view again
+    IFDEF PI_ACCEL
+        call pi_changed                 ; (new settings: to the Pi now)
+    ENDIF
         jp clock_reset
 
 ; The chosen line's value changed: C = 1 up (on), 0 down (off)
@@ -2131,8 +2172,17 @@ dls_change:
     IFDEF PI_ACCEL
         cp 1
         jr nz,.q
-        ld a,c                          ; fill: on / off
-        ld (pi_cfg_fill),a
+        ld hl,pi_cfg_fill               ; fill: off, on, or A/B (both by turns)
+        ld a,(hl)
+        dec c
+        jr z,.fup
+        or a
+        ret z
+        dec (hl)
+        ret
+.fup:   cp 2
+        ret nc
+        inc (hl)
         ret
 .q:     cp 2
         jr nz,.mhz
@@ -2210,15 +2260,24 @@ dls_show:
         ld hl,txt_dls_keys
         ld de,DLS_ROW2<<8 | DLS_COL2
         ld c,PAUSE_ATTR
+    IFDEF PI_ACCEL
+        call menu_print
+        ld hl,txt_dls_log
+        ld de,DLS_ROW3<<8 | DLS_COL2
+        ld c,PAUSE_ATTR
+    ENDIF
         jp menu_print
 
     IFDEF PI_ACCEL
-; A = 0 / 1 -> "OFF" / "ON " at HL
+; A = 0 / 1 / 2 -> "OFF" / "ON " / "A/B" at HL
 dls_onoff:
         or a
         ld de,txt_off
         jr z,.c
         ld de,txt_on
+        dec a
+        jr z,.c
+        ld de,txt_ab
 .c:     ex de,hl
         ld bc,3
         ldir
@@ -2239,6 +2298,12 @@ dls_clear:
         pop bc
         djnz .ln
         ld hl,txt_dls_keys_off
+    IFDEF PI_ACCEL
+        ld de,DLS_ROW3<<8 | DLS_COL2
+        ld c,VIEW_ATTR
+        call menu_print
+        ld hl,txt_dls_keys_off
+    ENDIF
         ld de,DLS_ROW2<<8 | DLS_COL2
         ld c,VIEW_ATTR
         jp menu_print
@@ -2287,6 +2352,7 @@ dls_down:       db "00 MHZ", 0
         ASSERT dls_up + 7 - (dls_quiet + 5) == txt_dls_end - txt_dls
 txt_on:         db "ON "
 txt_off:        db "OFF"
+txt_ab:         db "A/B"
     ENDIF
 txt_dls_off:    db "                  ", 0
         ASSERT $ - txt_dls_off == txt_dls_end - txt_dls
@@ -2295,6 +2361,10 @@ txt_dls_keys_end:
 txt_dls_keys_off: db "                                ", 0
         ASSERT $ - txt_dls_keys_off == txt_dls_keys_end - txt_dls_keys
         ASSERT txt_dls_keys_end - txt_dls_keys <= 33
+    IFDEF PI_ACCEL
+txt_dls_log:    db " D: SAVE THE PI LOG TO SD CARD  ", 0
+        ASSERT $ - txt_dls_log == txt_dls_keys_end - txt_dls_keys
+    ENDIF
 dls_item:       db 0                    ; the line chosen (0: the level)
 dls_level:      db 0                    ; the level shown
 dls_hold:       db 0                    ; frames Q / A held (dls_key)
@@ -3118,22 +3188,41 @@ pi_mailbox:
         ENDIF
         db GROUND_COL, DOT_COL, VIEW_R-1        ; Ground, Dot, DotR
         db 0, 0                         ; MapVer, FigsSeq
-        ds PIMB_FIG_PAGE - ($ - pi_mailbox), 0
-        db PAGE_ZOMBIE
-        dw zombies - ZOMBIE_ADDR, humans - ZOMBIE_ADDR
-        db NMON, ZREC, HUMAN_MAX, HREC
+        ds PIMB_CFG_SEQ - ($ - pi_mailbox), 0
         db 0                            ; CfgSeq (the settings: pi_level)
         dw $0400, $0B00
-        db 1, 0
-        ds PIMB_LIST - ($ - pi_mailbox), 0
+        db 1, 1
+        db 0                            ; Mode
+        db 0                            ; Cleared
+        dw 0, 0                         ; FigsLen, List2
+        db 0                            ; ViewSeq
+        db ANIM_ZOMBIE_WALK_FRONT, ANIM_FAST_ZOMBIE_WALK_FRONT
+        db ANIM_GHOUL_WALK_FRONT, ANIM_LICH_WALK_FRONT
+        db ANIM_GHOST_FLOAT, ANIM_BANSHEE_FLOAT
+        db ANIM_HUMAN_STAND, ANIM_HUMAN_WAVE, ANIM_HUMAN_RUN_FRONT
+        ASSERT $ - pi_mailbox == PIMB_LIST
         db PI_LIST_END
+        ds PIMB_FIGS - ($ - pi_mailbox), 0
+        db 0, 0, 0, 0, 0                ; (counts, clocks)
+        db ROCKET_COL, TRAIL_COL, FB_COL, FB_TRAIL_COL
+        db ROCKET_LEN, ROCKET_TRAIL, FB_TRAIL, GFX_MAX_H, GFX_W16
+        db ZOMBIE_H, GHOUL_H, LICH_H, 0
+        ASSERT $ - pi_mailbox == PIMB_FIGS + PIF_RECS
+        ds PIMB_DIRTY - ($ - pi_mailbox), 0
         ASSERT PIMB_GREY == PIMB_FLAGS + 3 && PIMB_FIGS_SEQ < PIMB_CAMERA
-        ASSERT PIMB_HREC < PIMB_LIST && PIMB_STATS + 8 <= PIMB_HTAB
+        ASSERT PIMB_STATS + 8 <= PIMB_HTAB
+        ASSERT PIMB_CLEARED < PIMB_LIST
         ASSERT city_map - TABLES_ADDR < MEMBANK_SIZE && city_col - TABLES_ADDR < MEMBANK_SIZE
 
         MMU LOGIC_SLOT e, PAGE_PIDEPLOY, LOGIC_ADDR
         ORG LOGIC_ADDR
         INCLUDE "pi_deploy.asm"         ; the Pi's program sent and started
+        INCLUDE "pi_uart.asm"
+        INCLUDE "pi_pack.asm"           ; and, in play, the figures for it
+        IFNDEF RELEASE
+        INCLUDE "pi_logkey.asm"         ; debug: the Pi's log to the SD card
+        INCLUDE "pi_getlog.asm"
+        ENDIF
         DISPLAY "Pi deploy end:",/A,$
         ASSERT $ <= LOGIC_ADDR + MEMBANK_SIZE
     ENDIF
@@ -3145,8 +3234,12 @@ pi_mailbox:
       IFDEF TEST_HW                     ; (tests/test_hardware.py's build)
         SAVENEX OPEN "tests/hw.nex", boot, boot_stack
       ELSE
-       IFDEF TEST_PI                    ; (tests/test_piaccel.py's build)
+       IFDEF TEST_PI                    ; (tests/test_piaccel.py's builds)
+        IFDEF REAL_HARDWARE
+        SAVENEX OPEN "tests/pihw.nex", boot, boot_stack
+        ELSE
         SAVENEX OPEN "tests/pi.nex", boot, boot_stack
+        ENDIF
        ELSE
         IFDEF REAL_HARDWARE             ; (the names: see CSPECTMAP, at the top)
          IFDEF PI_ACCEL

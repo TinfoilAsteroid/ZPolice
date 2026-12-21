@@ -573,7 +573,10 @@ class Cpu:
             s = bytearray()
             while self.rd(a):
                 s.append(self.rd(a)); a += 1
-            return os.path.join(self.esx_root, s.decode().lstrip("/"))   # (/: the card's root)
+            s = s.decode()
+            if s[1:2] == ":":                           # a drive: C the card, D a folder drive_d in it (if any)
+                s = s[2:] if s[0] in "cC" else f"drive_{s[0].lower()}/" + s[2:].lstrip("/")
+            return os.path.join(self.esx_root, s.lstrip("/"))   # (/: the card's root)
         def ok(a=None):
             self.r[6] &= ~FC
             if a is not None:
@@ -705,6 +708,12 @@ class Cpu:
             v = ((r[2] << 8 | r[3]) + r[7]) & 0xFFFF
             r[2], r[3] = v >> 8, v & 0xFF
             self.t += 8
+            return
+        if 0x34 <= op <= 0x36:  # ADD HL,nn  ADD DE,nn  ADD BC,nn
+            i = (4, 2, 0)[op - 0x34]
+            v = ((r[i] << 8 | r[i + 1]) + self.fetch16()) & 0xFFFF
+            r[i], r[i + 1] = v >> 8, v & 0xFF
+            self.t += 16
             return
         if 0x28 <= op <= 0x2C:  # barrel shifts on DE by B
             de = (r[2] << 8) | r[3]

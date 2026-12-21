@@ -69,20 +69,41 @@ class Canvas:
                 for x in range(int(math.ceil(a)), int(math.floor(b)) + 1):
                     self.put(x, y, c)
 
-    def shade_left(self, c_from, c_to, frac=0.3):
-        """The left part of each run of c_from pixels in shadow (c_to)."""
-        for row in self.px:
+    def shade_left(self, c_from, c_to, frac=0.3, soft=2):
+        """The left part of each run of c_from pixels in shadow (c_to), the
+        next soft pixels dithered half way (a rounded look)."""
+        for y, row in enumerate(self.px):
             x = 0
             while x < W:
                 if row[x] == c_from:
                     e = x
                     while e < W and row[e] == c_from:
                         e += 1
-                    for k in range(x, x + max(1, int((e - x) * frac))):
+                    cut = x + max(1, int((e - x) * frac))
+                    for k in range(x, cut):
                         row[k] = c_to
+                    if e - x >= 6:
+                        for k in range(cut, min(e - 1, cut + soft)):
+                            if (k + y) % 2 == 0:
+                                row[k] = c_to
                     x = e
                 else:
                     x += 1
+
+    def curve(self, pts, r0, r1, c, n=12):
+        """A thick line along a smooth curve through pts (Catmull-Rom)."""
+        ext = [pts[0]] + list(pts) + [pts[-1]]
+        out = []
+        for i in range(1, len(ext) - 2):
+            p0, p1, p2, p3 = ext[i - 1], ext[i], ext[i + 1], ext[i + 2]
+            for k in range(n):
+                t = k / n
+                out.append(tuple(0.5 * (2 * p1[j] + (-p0[j] + p2[j]) * t
+                                        + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t * t
+                                        + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t ** 3)
+                                 for j in (0, 1)))
+        out.append(pts[-1])
+        self.line(out, r0, r1, c)
 
     def outline(self):
         """Black round the outside: a transparent pixel next to the figure."""
@@ -104,12 +125,12 @@ class Canvas:
 
 
 def legs_front(cv, lift_l, lift_r):
-    """Two digitigrade legs, front on: a lifted foot is higher, its knee
-    out further."""
+    """Two legs, front on, nearly straight (the knee on the line from hip to
+    foot, a touch out): a lifted foot is higher, its knee bent up."""
     for side, lift in ((-1, lift_l), (1, lift_r)):
-        hip = (31.5 + side * 5, 76)
-        knee = (31.5 + side * (11 + lift / 3), 98 - lift / 2)
-        ankle = (31.5 + side * 7, 118 - lift)
+        hip = (31.5 + side * 6, 76)
+        knee = (31.5 + side * (7.5 + lift / 6), 98 - lift / 2)
+        ankle = (31.5 + side * 8, 118 - lift)
         cv.line([hip, knee], 4.0, 3.2, BODY)
         cv.line([knee, ankle], 3.0, 2.0, BODY)
         cv.disc(knee[0], knee[1], 2.4, SHADE)
@@ -118,17 +139,35 @@ def legs_front(cv, lift_l, lift_r):
                  (ankle[0] + 4, foot_y), (ankle[0] - 4, foot_y)], DARK)
 
 
+def claw(cv, wx, wy, out, fwd=0.0, col=None):
+    """An open claw hand seen down the line of its thumb and first finger: the
+    fingers hooking down and in from the outer side, the thumb opposite them,
+    a gap between.  out: the side the fingers are on (-1, 1); fwd: tilt."""
+    near = col or BODY                                            # (col: all of it, as a far hand)
+    cv.ellipse(wx, wy + 2, 2.6, 3.0, near)                        # the palm
+    for k, (dx, c) in enumerate(((0.6, col or SHADE), (0.0, near))):  # fingers (the far one in shade)
+        x0 = wx + out * (1.2 + dx)
+        pts = [(x0, wy + 3), (x0 + out * 2.6, wy + 7 + fwd), (x0 + out * 2.2, wy + 11 + fwd),
+               (x0 - out * 0.4, wy + 14 + fwd)]
+        cv.curve(pts, 1.3 if k else 1.1, 0.6, c)
+        cv.put(pts[-1][0] - out * 0.6, pts[-1][1] + 0.6, DARK)    # its talon
+    pts = [(wx - out * 1.6, wy + 3), (wx - out * 3.2, wy + 6), (wx - out * 2.6, wy + 9.5)]
+    cv.curve(pts, 1.1, 0.6, near)                                 # the thumb
+    cv.put(pts[-1][0] + out * 0.4, pts[-1][1] + 0.8, DARK)
+
+
 def arms_front(cv, swing):
+    """Long arms, the elbows bent and out, the forearms coming forward and
+    in to open claws at the hips; walking, the hands swing a little."""
     for side in (-1, 1):
-        s = swing * side
-        shoulder = (31.5 + side * 15, 39)
-        elbow = (31.5 + side * 21, 58 + s)
-        wrist = (31.5 + side * 19, 77 + 2 * s)
-        cv.line([shoulder, elbow], 3.2, 2.6, BODY)
-        cv.line([elbow, wrist], 2.6, 2.0, BODY)
-        cv.disc(elbow[0], elbow[1], 2.0, SHADE)
-        for k in (-2, 0, 2):            # three claws
-            cv.line([(wrist[0] + k, wrist[1] + 1), (wrist[0] + k * 1.6, wrist[1] + 9)], 0.9, 0.4, BONE)
+        s = swing * side / 2.0                     # -1 .. 1: this hand forward
+        shoulder = (31.5 + side * 15, 41)
+        elbow = (31.5 + side * 22, 56 - s * 0.5)
+        wrist = (31.5 + side * 19 - s * 0.6, 70 - s * 2.0)
+        cv.curve([shoulder, (31.5 + side * 20, 48), elbow], 3.6, 2.6, BODY)     # upper arm
+        cv.curve([elbow, (31.5 + side * 21.5, 63 - s), wrist], 2.6, 1.8, BODY)  # forearm
+        cv.disc(elbow[0] + side * 0.6, elbow[1], 2.0, SHADE)                    # the elbow
+        claw(cv, wrist[0], wrist[1], side, fwd=-s * 0.6)
 
 
 def horns_front(cv):
@@ -143,18 +182,38 @@ def horns_front(cv):
                 1.6, 0.5, HORN)
 
 
-def torso_front(cv):
-    cv.line([(31.5, 30), (31.5, 37)], 3.0, 3.5, SHADE)   # the neck
-    cv.poly([(15, 35), (48, 35), (51, 41), (44, 56), (40, 70), (23, 70), (19, 56), (12, 41)], BODY)
+def torso_front(cv, back=False):
+    """Gaunt and rounded: sloping shoulders, a barrel ribcage, a pinched
+    waist and a narrow pelvis; the ribs curving round it (from behind: the
+    spine and shoulder blades)."""
+    cv.line([(31.5, 29), (31.5, 39)], 3.0, 4.0, SHADE)   # the neck
+    for side in (-1, 1):                                  # sloping shoulders
+        cv.curve([(31.5 + side * 3, 37), (31.5 + side * 10, 37.5), (31.5 + side * 15, 41)],
+                 3.4, 4.4, BODY)
+    cv.ellipse(31.5, 49, 13.5, 11.5, BODY)               # the ribcage
+    cv.ellipse(31.5, 62, 8.0, 8.5, BODY)                 # the waist
+    cv.ellipse(31.5, 72, 10.0, 5.5, BODY)                # the pelvis
     for side in (-1, 1):                                  # shoulder spikes
-        cv.line([(31.5 + side * 13, 36), (31.5 + side * 18, 29)], 1.5, 0.4, HORN)
-    for y in range(41, 67, 4):                            # the ribs
-        half = 14 - (y - 41) * 0.28
-        for x in range(int(31.5 - half) + 1, int(31.5 + half)):
-            if abs(x - 31.5) > 1.5:
-                cv.put(x, y, DARK)
-    cv.line([(31.5, 38), (31.5, 68)], 0.7, 0.7, SHADE)   # the breastbone
-    cv.poly([(23, 69), (40, 69), (42, 77), (21, 77)], SHADE)  # the hips
+        cv.curve([(31.5 + side * 13, 38), (31.5 + side * 16, 33), (31.5 + side * 19, 30)],
+                 1.6, 0.4, HORN)
+    if back:
+        for side in (-1, 1):                              # shoulder blades
+            cv.curve([(31.5 + side * 4, 42), (31.5 + side * 9, 43), (31.5 + side * 10, 50),
+                      (31.5 + side * 5, 54)], 0.6, 0.6, SHADE)
+        cv.line([(31.5, 38), (31.5, 70)], 0.7, 0.7, DARK)    # the spine
+        return
+    for i, y0 in enumerate((42.0, 45.5, 49.0, 52.5, 56.0)):  # the ribs, curving
+        for side in (-1, 1):
+            half = 13.5 * math.sqrt(max(0.0, 1 - ((y0 + 3 - 49) / 11.5) ** 2)) - 1.5
+            pts = [(31.5 + side * (2.5 + t * (half - 2.5)),
+                    y0 + 0.9 * t * t * (half - 2.5) / 4) for t in (0, 0.5, 1)]
+            cv.curve(pts, 0.5, 0.4, DARK)
+    cv.line([(31.5, 39), (31.5, 56)], 0.7, 0.6, SHADE)   # the breastbone
+    for y in (60.5, 64.5):                                # the belly's segments
+        cv.curve([(28.5, y), (31.5, y + 0.8), (34.5, y)], 0.4, 0.4, SHADE)
+    cv.line([(31.5, 58), (31.5, 67)], 0.4, 0.4, SHADE)
+    for side in (-1, 1):                                  # hip bones
+        cv.curve([(31.5 + side * 8, 68), (31.5 + side * 5, 73), (31.5 + side * 2, 75)], 0.5, 0.4, SHADE)
 
 
 def head_front(cv, face=True):
@@ -176,12 +235,28 @@ def head_front(cv, face=True):
         cv.line([(31.5 + side * 3, 35), (31.5 + side * 4, 39)], 1.0, 0.5, DARK)
 
 
+# Its walk, DEVIL_FRAMES_EACH (4) frames a view: planted (both feet down),
+# a leg lifted (moving: devil.asm advances the frame as a step starts and at
+# its footfall), planted the other way, the other leg lifted.  (Pose A: its
+# left leg forward, B: its right.)
+def pose(frame):
+    """-> (pose A?, a leg lifted?)"""
+    return frame in (1, 2), frame % 2 == 1
+
+
+def arm_swing(frame):
+    """The arms: furthest as both feet are down (frames 0, 2), half way
+    between them as a leg is up (1, 3: in-betweens), -1 .. 1."""
+    return (-1, 0, 1, 0)[frame]
+
+
 def front(frame):
     cv = Canvas()
-    lift = (6, 0) if frame == 0 else (0, 6)
+    a, up = pose(frame)
+    lift = ((6, 0) if a else (0, 6)) if up else (0, 0)
     legs_front(cv, *lift)
     torso_front(cv)
-    arms_front(cv, 2 if frame == 0 else -2)
+    arms_front(cv, 2 * arm_swing(frame))
     horns_front(cv)
     head_front(cv)
     cv.shade_left(BODY, SHADE, 0.28)
@@ -191,13 +266,14 @@ def front(frame):
 
 def rear(frame):
     cv = Canvas()
-    lift = (6, 0) if frame == 0 else (0, 6)
-    sway = 3 if frame == 0 else -3
+    a, up = pose(frame)
+    lift = ((6, 0) if a else (0, 6)) if up else (0, 0)
+    sway = 3 if a else -3
     cv.line([(31.5, 74), (31.5 + sway, 90), (31.5 - sway, 104), (31.5, 112)], 2.2, 0.8, SHADE)  # tail
     cv.poly([(29.5, 112), (33.5, 112), (31.5, 117)], DARK)
     legs_front(cv, *lift)
-    torso_front(cv)
-    arms_front(cv, -2 if frame == 0 else 2)
+    torso_front(cv, back=True)
+    arms_front(cv, -2 * arm_swing(frame))
     horns_front(cv)
     head_front(cv, face=False)
     for y in range(37, 70, 5):                            # spines down the back
@@ -210,30 +286,45 @@ def rear(frame):
 def side(frame):
     """Side on, facing left (the game mirrors it for right)."""
     cv = Canvas()
-    stride = 7 if frame == 0 else -7
+    a, up = pose(frame)
+    stride = 7 if a else -7
     tail = [(38, 72), (47, 82), (53, 97), (51, 110), (55, 116)]
     cv.line(tail, 2.4, 0.7, SHADE)
     for k, (st, col) in enumerate(((-stride, SHADE), (stride, BODY))):  # far leg, then near
         hip = (33, 74)
         knee = (28 - st * 0.6, 97)
-        ankle = (35 - st * 0.3, 117 - (4 if (k == 0) == (frame == 0) else 0))
+        ankle = (35 - st * 0.3, 117 - (4 if up and (k == 0) == a else 0))
         toe_y = ankle[1] + 10
         cv.line([hip, knee], 4.2 if k else 3.6, 3.0, col)
         cv.line([knee, ankle], 2.8, 2.0, col)
         cv.poly([(ankle[0] - 2, ankle[1]), (ankle[0] + 2, ankle[1]),
                  (ankle[0] + 1, toe_y), (ankle[0] - 7, toe_y)], DARK)
-    cv.line([(31, 30), (30, 37)], 3.0, 3.6, SHADE)      # the neck
-    cv.poly([(24, 36), (39, 35), (43, 46), (40, 60), (39, 72), (27, 72), (24, 60), (22, 46)], BODY)
-    for y in range(40, 68, 4):                            # ribs, side on
-        for x in range(25, 33):
-            cv.put(x, y, DARK)
+    swing = arm_swing(frame)                              # the far arm forward (1) or back
+
+    def arm(sw, col, edge=False):
+        shoulder = (32, 41)
+        elbow = (36 + sw * 2.0, 56)
+        wrist = (20 - sw * 3.5, 64 + sw * 1.5)
+        mid = (28 - sw * 2.5, 62 + sw)
+        for c, g in (((DARK, 0.9),) if edge else ()) + ((col, 0.0),):
+            cv.curve([shoulder, (35 + sw * 1.5, 48), elbow], 3.4 + g, 2.6 + g, c)
+            cv.curve([elbow, mid, wrist], 2.6 + g, 1.8 + g, c)
+        return wrist
+
+    w = arm(swing, SHADE)                                 # the far arm (behind)
+    claw(cv, w[0], w[1], -1, col=SHADE)
+    cv.line([(31, 29), (30, 38)], 3.0, 3.8, SHADE)      # the neck
+    cv.ellipse(31.5, 49, 8.5, 12, BODY)                   # the ribcage, deep
+    cv.ellipse(31.0, 49, 9.0, 9.0, BODY)
+    cv.ellipse(32.5, 62, 6.0, 8.0, BODY)                  # the waist
+    cv.ellipse(33.5, 72, 7.5, 5.0, BODY)                  # the pelvis
+    for y0 in (42, 45.5, 49, 52.5, 56):                   # ribs, side on: curving down and forward
+        cv.curve([(36, y0 - 1), (31, y0 + 0.5), (25.5, y0 + 3)], 0.5, 0.4, DARK)
     for y in range(37, 70, 5):                            # spines down its back
-        cv.line([(40, y + 3), (44, y)], 1.2, 0.4, HORN)
-    swing = 6 if frame == 0 else -6                       # the near arm
-    cv.line([(30, 39), (27 - swing * 0.5, 58)], 3.2, 2.6, BODY)
-    cv.line([(27 - swing * 0.5, 58), (25 - swing, 77)], 2.6, 2.0, BODY)
-    for k in (-2, 0, 2):
-        cv.line([(25 - swing + k, 78), (24 - swing + k * 1.5, 86)], 0.9, 0.4, BONE)
+        cv.line([(39.5 + (1 if 44 < y < 60 else 0), y + 3), (44, y)], 1.2, 0.4, HORN)
+    w = arm(-swing, BODY, edge=True)                      # the near arm, edged
+    cv.disc(36 - swing * 2.0 + 0.5, 56, 1.8, SHADE)       # its elbow
+    claw(cv, w[0], w[1], -1, fwd=0)
     for k, dx in enumerate((3, 0)):                       # its horns, swept back
         cv.line([(31 + dx, 13), (39 + dx, 9), (46 + dx, 4), (50 + dx, 0)], 3.0, 0.6,
                 DARK if k == 0 else HORN)

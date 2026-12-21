@@ -92,5 +92,47 @@ def test_zombie_figures():
                      f"type {kind}: drawn as {sorted(set(seen))}, not {want} (+0..2)")
 
 
+
+def test_ghost_facing():
+    """A ghost or banshee is drawn by its velocity against the view: mostly
+    across it side on (FLOAT_SIDE: going left as drawn, going right
+    mirrored), else from behind (FLOAT_REAR) going away, from the front
+    coming towards the camera or still"""
+    with zp.SD() as sd:
+        cpu = zp.machine(sd)
+        zp.start_game(cpu)
+        rec = sym["zombies"]                    # (a record to try it on)
+        ret = 0x0000
+        FRONT, REAR, SIDE = 0, 1, 2
+        cases = (((0, 0x100), (0, 0x180), REAR, 0),          # looking +z: flying +z
+                 ((0, 0x100), (0, -0x180), FRONT, 0),        #   -z: at the camera
+                 ((0, 0x100), (0x180, 0x40), SIDE, 2),       #   +x: right, mirrored
+                 ((0, 0x100), (-0x180, 0x40), SIDE, 0),      #   -x: left
+                 ((0, 0x100), (0, 0), FRONT, 0),             #   still
+                 ((0x100, 0), (0x180, 0x40), REAR, 0),       # looking +x: flying +x
+                 ((0x100, 0), (-0x180, 0x40), FRONT, 0),
+                 ((0x100, 0), (0x40, -0x180), SIDE, 2),      #   -z: its right
+                 ((0x100, 0), (0x40, 0x180), SIDE, 0))
+        for zt, base in ((sym["ZT_GHOST"], sym["ANIM_GHOST_FLOAT"]),
+                         (sym["ZT_BANSHEE"], sym["ANIM_BANSHEE_FLOAT"])):
+            for (sy, cy), (vx, vz), view, face in cases:
+                cpu.wr16(sym["sin_y"], sy & 0xFFFF)
+                cpu.wr16(sym["cos_y"], cy & 0xFFFF)
+                cpu.wr(rec + 15, zt)
+                cpu.wr16(rec + 23, vx & 0xFFFF)
+                cpu.wr16(rec + 25, vz & 0xFFFF)
+                cpu.ix = rec
+                cpu.sp = 0xBFF0
+                cpu.push(ret)
+                cpu.pc = sym["gfig_sel"]
+                t0 = cpu.t
+                while cpu.pc != ret:
+                    cpu.step()
+                    zp.check(cpu.t - t0 < 100_000, "gfig_sel didn't return")
+                got = (cpu.rd(sym["fig_anim"]) - base, cpu.rd(sym["zface"]))
+                zp.check(got == (view, face), f"type {zt}, view ({sy:#x}, {cy:#x}), velocity ({vx}, {vz}): "
+                                              f"(anim, zface) {got}, not {(view, face)}")
+        zp.note(f"{len(cases)} directions each: front, rear, side and mirrored as they should be")
+
 if __name__ == "__main__":
     zp.main(globals())

@@ -12,7 +12,7 @@ cat > "$D/Makefile" <<'ZP_END_OF_FILE'
 # make static: linked statically, to copy to a Pi that can't compile it (the old NextPi). On AlpineNext: make.
 CC ?= gcc
 CFLAGS ?= -O2 -Wall -Wextra -std=c99 -D_POSIX_C_SOURCE=200809L -ffp-contract=off
-SRC = main.c protocol.c accel.c city.c fill.c spi.c pipe.c
+SRC = main.c protocol.c accel.c city.c figs.c fill.c spi.c pipe.c
 
 piaccel: $(SRC) piaccel.h
 	$(CC) $(CFLAGS) -o $@ $(SRC) -lm
@@ -33,6 +33,7 @@ cat > "$D/piaccel.h" <<'ZP_END_OF_FILE'
  *   spi.c        the transport on the Pi: /dev/spidev0.0 (Linux only)
  *   pipe.c       a transport over stdin / stdout, for the tests on a PC (tests/test_piaccel.py)
  *   city.c       the maths (city.py): which faces show, clipped and projected, back to front (entries)
+ *   figs.c       the figures, rounds and particles placed on the screen (as zombie.asm, city2.asm place them)
  *   fill.c       the polygons filled as the Z80's fill_poly fills them, into the shadow Layer 2, and the
  *                figures' list (each figure cell with the nearer polygons over it); or the whole list (--no-fill)
  *   accel.c      the handshake (accel.py): the mailbox, one poll at a time
@@ -67,7 +68,7 @@ Transport *pipe_open(void);
 
 typedef struct {
     Transport *t;
-    unsigned long commands, bytes;
+    unsigned long commands, bytes, rd_bytes, wr_bytes;   /* (reading: and the small commands) */
     uint32_t read_hz, write_hz;          /* the SPI clock reading (and for the small commands), writing */
 } PiDebug;
 
@@ -78,7 +79,7 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 
 /* ---- the mailbox (mailbox.py, piaccel.asm) ---- */
 #define MAILBOX_PAGE 96
-#define MB_VERSION 1
+#define MB_VERSION 2
 #define MB_MAGIC_AT 0
 #define MB_VERSION_AT 4
 #define MB_COMMAND 5
@@ -117,13 +118,37 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define MB_CFG_QUIET 142
 #define MB_CFG_FILL 143
 #define MB_MODE 144                      /* the Present mark the Z80 posted this frame under */
-#define MB_FIG_PAGE 128
-#define MB_ZOMBIES_AT 129
-#define MB_HUMANS_AT 131
-#define MB_NMON 133
-#define MB_ZREC 134
-#define MB_HUMAN_MAX 135
-#define MB_HREC 136
+#define MB_CLEARED 145                   /* 1: the Z80 cleared this frame's buffer (DMA) before posting it */
+#define MB_FIGS_LEN 146                  /* DW the bytes used at MB_FIGS */
+#define MB_LIST2 148                     /* DW (--fill) the second list's offset, then */
+#define MB_VIEW_SEQ 150                  /*   FrameSeq once the first is there */
+#define MB_ANIMS 151                     /* the figures' purposes: the first of each kind's (A_*) */
+#define MB_FIGS 0x1600                   /* the figures, particles and rounds (PIF_*, pi_pack.asm) */
+#define MB_FIGS_MAX 0x0800
+#define MB_DIRTY_PAGE 0x1E00             /* the last frame's buffer, then how many boxes the Z80 drew in after the
+                                          * Pi's lists, and (MB_DIRTY) each one's corners */
+#define MB_DIRTY_N 0x1E01
+#define MB_DIRTY 0x1E04
+#define MB_LIST_MAX MB_FIGS              /* (the lists end before them) */
+/* the block at MB_FIGS: a header, then the figures, the particles, the rounds */
+#define PIF_NFIG 0
+#define PIF_NPART 1
+#define PIF_NRND 2
+#define PIF_ZANIM 3
+#define PIF_HANIM 4
+#define PIF_COLS 5                       /* a rocket's colour, its trail's, a fireball's, its trail's */
+#define PIF_LENS 9                       /* a rocket's length, to its trail's end, a fireball's trail */
+#define PIF_MAX_H 12                     /* the tallest level, then the width bound (rows * it / 16 + 1) */
+#define PIF_HEIGHT 14                    /* a figure's height, a ghoul's, a lich's */
+#define PIF_RECS 18
+#define PIF_SIZE 16
+#define PIF_PSIZE 7
+#define PIF_RSIZE 14
+#define PIF_HUMAN 16
+#define PIR_LINE 0
+#define PIR_ROCKET 1
+#define PIR_BOMB 2
+#define PIR_FIREBALL 3
 #define MB_LIST 160
 #define MB_SIZE 0x2000
 #define MB_HEADER 160
@@ -138,9 +163,15 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 #define DOTS_MARK 'S'                    /* present, its list with the dots and strips (the default) */
 #define FLAG_WALL 1
 #define LIST_END 0
-#define LIST_FIG 0x80
+#define LIST_FIG 0x80                    /* a cell with figures (the whole list's) */
+#define LIST_RECT 0x81                   /* x, y, width (0: 256), rows (1-32), colour */
 #define LIST_STRIP 0x82                  /* colour, first row, rows, then each row's left and right x */
 #define LIST_DOTS 0x83                   /* how many (1-255), then x, row each */
+#define LIST_SPR 0x84                    /* a figure: record, centre x, top row, rows, purpose, frame, colour */
+#define LIST_DEVIL 0x85                  /* its record */
+#define LIST_PARTS 0x86                  /* pixels across, how many, then x, row, colour each */
+#define LIST_LINE 0x87                   /* x, row, x, row, colour */
+#define LIST_SPANS 0x88                  /* as a strip */
 #define ERR_INTERNAL 1
 #define ERR_BAD_MAILBOX 2
 #define ERR_LIST_FULL 3
@@ -148,8 +179,8 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n);
 typedef struct {
     int grid, view_h, view_cy, nr, vd, flags, view_r;
     int horizon, canvas_page, grey, sky, ground, dot, dot_r;
-    int fig_page, zombies_at, humans_at, nmon, zrec, human_max, hrec;
-    int map_ver, figs_seq;
+    int map_ver, figs_seq, cleared, figs_len;
+    uint8_t anims[9];
     int map_page, map_at, col_at;
     uint32_t cam_x, cam_z;               /* world units * 256 (24 bits) */
     int cam_y, yaw, pitch, yaw_frac, pitch_frac;
@@ -169,34 +200,26 @@ typedef struct {
     double sy, cyw, sp, cp, cull_c;
 } View;
 
-/* a figure the Z80 draws (a monster, a human): where, how big, its cell (map index) */
-typedef struct {
-    double x, y, z;
-    int h, hw;                           /* its height, half its width (world units) */
-    int cell;
-} Fig;
-
 typedef struct {
     const View *v;
     const uint8_t *map;                  /* rows j0..j1, grid bytes each */
     const uint8_t *col;
     int j0, j1;
     const int *htab;
-    const Fig *figs;                     /* (figs: may be none, then each cell's bounds are generous) */
-    int nfigs;
 } City;
 
 #define MAXV 16                          /* a clipped face's corners: 4 + one a plane at most */
 #define MAX_ENTRIES 4096
 #define E_POLY 0
-#define E_FIG 1
+#define E_FIG 1                          /* a cell with figures (the whole list) */
+#define E_SPR 2                          /* a figure placed (figs.c) */
 
 typedef struct {
     uint8_t kind;                        /* E_POLY or E_FIG */
     uint8_t col, n, roof;                /* a polygon: its colour, corners, 1 if a roof */
     uint8_t pts[MAXV][2];
     uint8_t x0, x1, y0, y1;              /* the screen rectangle it covers (a figure cell: at most) */
-    uint16_t idx;                        /* a figure cell: its map index */
+    uint16_t idx;                        /* a figure cell: its map index; a figure: its place in placed[] */
     uint16_t ord;                        /* its cell's place in draw_cells' order (merging the figures in) */
     uint16_t id;                         /* a polygon: its place among the buildings (owner[] counts by it) */
 } Entry;
@@ -213,15 +236,49 @@ typedef struct {
 void view_init(View *v, const Header *h, int own_trig);
 /* The frame's entries, back to front, into f (f->e, f->cap set). */
 void city_frame(const View *v, const City *c, Frame *f);
-/* The figure cells only (marks: GRID x GRID, CELL_ZOMBIE / CELL_HUMAN where figures are), in their places in the
- * same order, into figs; then merge_figs: the buildings (b, from city_frame with no marks) and the figure cells
- * into out, each figure after its cell's building */
-void city_figs(const View *v, const City *c, const uint8_t *marks, Frame *figs);
+/* The buildings (b, from city_frame with no marks) and the figures (place_figs) into out, each figure after its
+ * cell's building */
 void merge_figs(const Frame *b, const Frame *figs, Frame *out);
+int cell_ord(const View *v, const City *c, int i, int j);   /* a cell's place in draw_cells' order, -1 not drawn */
 /* The street dots (draw_dots: each grid corner whose four cells are open, in view) into buf, colour col;
  * city_dots_list: their (x, y) into pts (at most max), how many */
 void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf);
 int city_dots_list(const View *v, const City *c, int dot_r, uint8_t (*pts)[2], int max);
+
+/* the projection, as the maths does it (figs.c) */
+typedef struct {
+    double X, Y, Z;
+} P3;
+P3 camera_space_d(const View *v, double x, double y, double z);
+int outcode(const View *v, P3 p);        /* 1 near, 2 left, 4 right, 8 top, 16 bottom: outside */
+double plane_dist(const View *v, P3 p, int plane);
+int scaled(double a, double Z);          /* a * 128 / Z, rounded */
+void project(const View *v, P3 p, int on, uint8_t *xy);
+void box_rect(const View *v, double xa, double xb, double ya, double yb, double za, double zb, int *r);
+
+/* ---- figs.c: what the Z80 packed at MB_FIGS, placed ---- */
+#define MAX_FIGS 96
+#define MAX_LINES 256
+#define MAX_PARTS 256
+typedef struct {
+    uint8_t out[8];                      /* its entry in the list */
+    int len;
+} Placed;
+typedef struct {
+    uint8_t x0, y0, x1, y1, col;
+} Line;
+typedef struct {
+    uint8_t size, x, y, col;
+} Part;
+typedef struct {
+    Placed placed[MAX_FIGS];
+    Line lines[MAX_LINES];
+    Part parts[MAX_PARTS];
+    int nlines, nparts;
+} Shots;
+/* block: h->figs_len bytes from MB_FIGS.  The figures as entries (E_SPR) into figs, in draw_cells' order; the rounds'
+ * lines and the particles into s */
+void place_figs(const View *v, const City *c, const Header *h, const uint8_t *block, Frame *figs, Shots *s);
 
 /* ---- fill.c ---- */
 /* The whole list, as the Z80 reads it (city.py's encode): length, or -1 too long, -2 a polygon of more than
@@ -230,21 +287,26 @@ int encode_list(const Frame *f, uint8_t *out, size_t cap);
 /* The polygons filled into buf (256 x view_h colours, the background already there), owner[] the entry that
  * drew each pixel last (+1; 0 the background); roofs in grey if grey >= 0 */
 void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *owner);
-/* The figures' list, with occlusion: the figure cells not wholly hidden, and the visible polygons after them
- * over them (the Z80 fills those again after the figure); length, or -1 / -2 as encode_list.  *figs, *polys:
- * how many of each went in */
-int encode_figs(const Frame *f, const Frame *b, int view_h, int grey, const uint16_t *owner, uint8_t *out,
-                size_t cap, int *figs, int *polys);
+/* The figures' list (--fill), with occlusion: each figure not wholly hidden, and after it what covers it: the pixels
+ * of its rectangle that nearer buildings own, as rectangles and spans in buf's colours.  Its length (no LIST_END), or
+ * -1 too long.  *figs, *redo: how many figures and other entries went in */
+int encode_figs(const Frame *figs, const Placed *placed, const Frame *b, int view_h, const uint8_t *buf,
+                const uint16_t *owner, uint8_t *out, size_t cap, int *nfigs, int *redo);
+/* What's marked in need (256 x view_h) as rectangles and spans in buf's colours; they may run over unmarked pixels of
+ * their own colour.  Rows of more than RAW_SPANS pieces are left out and marked in raw.  The length, or -1 */
+#define RAW_SPANS 20
+int encode_changes(const uint8_t *buf, const uint8_t *need, int view_h, uint8_t *raw, uint8_t *out, size_t cap,
+                   int *entries);
 /* The list without what's hidden, for the Z80 to draw it all: the polygons that own a pixel of the frame and the
- * figure cells not wholly covered by polygons after them, in order; length, or -1 / -2 as encode_list.  f: the
- * buildings and the figures; b: the buildings alone, as filled (owner[] counts by their ids) */
-int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
-                   int *figs, int *polys);
+ * figures not wholly covered by polygons after them, in order; its length (no LIST_END), or -1 / -2 as encode_list.
+ * f: the buildings and the figures; b: the buildings alone, as filled (owner[] counts by their ids) */
+int encode_visible(const Frame *f, const Placed *placed, const Frame *b, int view_h, const uint16_t *owner,
+                   uint8_t *out, size_t cap, int *figs, int *polys);
 /* As encode_visible, but each visible polygon as strips of only its own pixels (LIST_STRIP: rows of one span
  * each, from owner[]): the Z80 fills nothing twice and walks no edges.  -1 if it doesn't fit (then the polygons
  * instead) */
-int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
-                  int *figs, int *strips);
+int encode_strips(const Frame *f, const Placed *placed, const Frame *b, int view_h, const uint16_t *owner,
+                  uint8_t *out, size_t cap, int *figs, int *strips);
 
 /* ---- accel.c ---- */
 /* P_WAITING: a frame worked out, waiting for the view to be ready to draw into; P_LINK: the transport failed */
@@ -255,6 +317,8 @@ typedef struct {
     int fill;                            /* 1: draw the whole view into Layer 2 (--fill); 0: the list */
     int cull;                            /* 1: the list without what's hidden (the default; --no-cull: all) */
     int strips;                          /* 1: the visible polygons as strips of their own pixels (the default) */
+    int delta;                           /* 1: drawing the view, only what changed sent (the default) */
+    unsigned long last_sent;             /* the last frame's view bytes sent (the pixels, and the first list) */
     int grey_roofs;                      /* 1: the roofs grey (proof the Pi draws them) */
     int true_roofs;                      /* 1: never grey (--true-roofs: the tests' pictures) */
     int own_trig;                        /* 1: the Pi's own sines, cosines and the camera's fraction */
@@ -262,14 +326,25 @@ typedef struct {
     int pending, pend_seq;               /* the buildings worked out, waiting for the figures (FigsSeq) */
     int have_map, map_ver;               /* the map copied (whole, at map_ver) */
     int have_cfg, cfg_seq;               /* the Next's settings taken up (at cfg_seq) */
+    int quiet_frames;                    /* quiet: a line every so many frames all the same */
     int quiet;                           /* 1: no log of the frame times */
     unsigned long map_reads;             /* times the whole map was read */
     double t0;
     unsigned long frames, errors, pixels_bytes;
-    int last_figs, last_redo;            /* the last frame's figure cells and polygons in the list */
+    int last_figs, last_redo;            /* the last frame's figures in the list, and other entries (what covers
+                                          * them; not --fill: the strips or polygons) */
+    int last_changes;                    /* --fill: the first list's entries */
+    int list2;                           /* --fill: the second list's offset in the mailbox */
     double t_maths, t_send, t_figs;      /* the last frame's: stage A's maths, sending the view, stage B, ms */
     double last_ms;
     int last_polys;
+    /* the log: the frames timed since the last line (stat_add, stat_say); compare: drawing the view and the maths
+     * only by turns */
+    int compare, turn, turn_frames;
+    int list_room;                       /* the view's list at most, bytes (what's over: as pixels) */
+    int st_n, st_gaps, st_skip, st_seq;
+    double st_period, st_ms, st_maths, st_send, st_wait, st_figs, t_start, t_wait;
+    unsigned long st_rd, st_wr, st_sent, rd0, wr0;
     void (*log)(const char *text);
 } PiAccel;
 
@@ -281,7 +356,7 @@ const char *poll_name(PollResult r);
 ZP_END_OF_FILE
 cat > "$D/main.c" <<'ZP_END_OF_FILE'
 /* ./piaccel [--read-hz 4000000] [--write-hz 11000000] [--hz N] [--bus 0] [--device 0] [--quiet] [--no-cull] [--fill]
- *           [--grey-roofs] [--z80-trig]
+ *           [--grey-roofs] [--z80-trig] [--turn-frames 100] [--list-room N]
  *     On the Pi: waits for Z-Police (a PI_ACCEL build) to start, marks itself present in the mailbox and does each
  *     frame's maths and occlusion: the list the Z80 draws has only the polygons that show and the figures not
  *     wholly hidden.  --read-hz, --write-hz: the SPI clock reading from the Next and writing to it (4 and 11 MHz
@@ -291,7 +366,9 @@ cat > "$D/main.c" <<'ZP_END_OF_FILE'
  *     draws the whole view itself and sends it in one pass (32K a frame: a fast link only); --grey-roofs (with
  *     --fill): the roofs grey, to show it's the Pi drawing; --z80-trig: the Z80's sines and cosines and whole
  *     world units (the picture the Z80's own, for the tests) rather than the Pi's own from the fractional heading
- *     and pitch.
+ *     and pitch; --turn-frames: comparing (the Next's PI FILL at A/B), the frames drawn each way before the other;
+ *     --quiet-frames: quiet, a line of the frame times every so many all the same;
+ *     --list-room (for the tests): the bytes the view's list may have, what's over sent as pixels.
  * ./piaccel --pipe
  *     For the tests: the transport over stdin / stdout (pipe.c), one poll for each "P" line read, its result
  *     written as "R result|frames|errors|ms|polygons|figures|redrawn"; log lines as "L <text>"; "Q" ends it. */
@@ -305,7 +382,7 @@ cat > "$D/main.c" <<'ZP_END_OF_FILE'
 
 #include "piaccel.h"
 
-static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips;
+static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips, no_delta, turn_frames, quiet_frames, list_room;
 
 static void log_line(const char *text)
 {
@@ -329,16 +406,23 @@ static void pause_us(long us)
 
 static int run_pipe(void)
 {
-    PiDebug d = {pipe_open(), 0, 0, 0, 0};
+    PiDebug d = {pipe_open(), 0, 0, 0, 0, 0, 0};
     PiAccel a;
     accel_init(&a, &d, log_line);
     a.fill = fill;
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
     a.true_roofs = true_roofs;
+    a.delta = !no_delta;
     a.own_trig = !z80_trig;
     a.strips = !no_strips;
     a.quiet = quiet;
+    if (turn_frames > 0)
+        a.turn_frames = turn_frames;
+    if (quiet_frames > 0)
+        a.quiet_frames = quiet_frames;
+    if (list_room > 0 && list_room < a.list_room)
+        a.list_room = list_room;
     char line[64];
     while (fgets(line, sizeof line, stdin)) {
         if (line[0] == 'Q')
@@ -346,8 +430,8 @@ static int run_pipe(void)
         if (line[0] != 'P')
             continue;
         PollResult r = accel_poll(&a);
-        printf("R %s|%lu|%lu|%.3f|%d|%d|%d\n", poll_name(r), a.frames, a.errors, a.last_ms, a.last_polys,
-               a.last_figs, a.last_redo);
+        printf("R %s|%lu|%lu|%.3f|%d|%d|%d|%lu\n", poll_name(r), a.frames, a.errors, a.last_ms, a.last_polys,
+               a.last_figs, a.last_redo, a.last_sent);
         fflush(stdout);
         if (r == P_LINK)
             return 1;
@@ -370,6 +454,12 @@ int main(int argc, char **argv)
             bus = atoi(argv[++k]);
         else if (!strcmp(argv[k], "--device") && k + 1 < argc)
             device = atoi(argv[++k]);
+        else if (!strcmp(argv[k], "--turn-frames") && k + 1 < argc)
+            turn_frames = atoi(argv[++k]);
+        else if (!strcmp(argv[k], "--quiet-frames") && k + 1 < argc)
+            quiet_frames = atoi(argv[++k]);
+        else if (!strcmp(argv[k], "--list-room") && k + 1 < argc)
+            list_room = atoi(argv[++k]);
         else if (!strcmp(argv[k], "--quiet"))
             quiet = 1;
         else if (!strcmp(argv[k], "--pipe"))
@@ -382,6 +472,8 @@ int main(int argc, char **argv)
             no_cull = 1;
         else if (!strcmp(argv[k], "--no-strips"))
             no_strips = 1;
+        else if (!strcmp(argv[k], "--no-delta"))
+            no_delta = 1;
         else if (!strcmp(argv[k], "--grey-roofs"))
             grey_roofs = 1;
         else if (!strcmp(argv[k], "--true-roofs"))
@@ -389,8 +481,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[k], "--z80-trig"))
             z80_trig = 1;
         else {
-            fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--no-strips] [--fill] [--grey-roofs] "
-                    "[--z80-trig] "
+            fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--no-strips] [--no-delta] [--fill] [--grey-roofs] "
+                    "[--true-roofs] [--z80-trig] [--turn-frames N] [--quiet-frames N] [--list-room N] "
                     "[--pipe]\n", argv[0]);
             return 2;
         }
@@ -401,7 +493,7 @@ int main(int argc, char **argv)
     Transport *t = spi_open(bus, device, (uint32_t)(read_hz > write_hz ? read_hz : write_hz));
     if (!t)
         return 1;
-    PiDebug d = {t, 0, 0, (uint32_t)read_hz, (uint32_t)write_hz};
+    PiDebug d = {t, 0, 0, 0, 0, (uint32_t)read_hz, (uint32_t)write_hz};
     /* The Next's side answers only once NextReg $A0 bit 1 is set (Z-Police's pi_init does it at start-up); until
      * then every byte comes back 0, so a version of 0 with no capabilities means "not on yet", not "no such core":
      * wait for it.  Capabilities, bit 7 to 0: hotkeys, CPU registers, BRAM, pause, SRAM, NextReg write, NextReg
@@ -434,9 +526,16 @@ int main(int argc, char **argv)
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
     a.true_roofs = true_roofs;
+    a.delta = !no_delta;
     a.own_trig = !z80_trig;
     a.strips = !no_strips;
     a.quiet = quiet;
+    if (turn_frames > 0)
+        a.turn_frames = turn_frames;
+    if (quiet_frames > 0)
+        a.quiet_frames = quiet_frames;
+    if (list_room > 0 && list_room < a.list_room)
+        a.list_room = list_room;
     PollResult last = P_LINK;
     for (;;) {
         PollResult r = accel_poll(&a);
@@ -449,13 +548,6 @@ int main(int argc, char **argv)
             fflush(stdout);
         }
         last = r;
-        if (r == P_DONE && a.frames % 50 == 0 && !a.quiet) {
-            printf("%lu frames; the last %.1f ms from the camera to the list: the buildings %.1f, sending the "
-                   "view %.1f, the figures and the list %.1f; %d polygons, %d figure cells and %d polygons for the "
-                   "Z80; the map read %lu times; %lu errors\n", a.frames, a.last_ms, a.t_maths, a.t_send,
-                   a.t_figs, a.last_polys, a.last_figs, a.last_redo, a.map_reads, a.errors);
-            fflush(stdout);
-        }
         if (r == P_IDLE)
             pause_us(500);
         else if (r == P_NO_GAME)
@@ -482,6 +574,10 @@ static int x(PiDebug *d, size_t n, uint32_t hz)
     d->t->speed = hz;
     d->commands++;
     d->bytes += n;
+    if (txb[0] == CMD_SRAM_W)
+        d->wr_bytes += n;
+    else
+        d->rd_bytes += n;
     return d->t->exchange(d->t, txb, rxb, n);
 }
 
@@ -565,15 +661,11 @@ void header_read(Header *h, const uint8_t *r)
     h->ground = r[MB_GROUND];
     h->dot = r[MB_DOT];
     h->dot_r = r[MB_DOT_R];
-    h->fig_page = r[MB_FIG_PAGE];
-    h->zombies_at = w16(r + MB_ZOMBIES_AT);
-    h->humans_at = w16(r + MB_HUMANS_AT);
-    h->nmon = r[MB_NMON];
-    h->zrec = r[MB_ZREC];
-    h->human_max = r[MB_HUMAN_MAX];
-    h->hrec = r[MB_HREC];
     h->map_ver = r[MB_MAP_VER];
+    h->cleared = r[MB_CLEARED];
     h->figs_seq = r[MB_FIGS_SEQ];
+    h->figs_len = w16(r + MB_FIGS_LEN);
+    memcpy(h->anims, r + MB_ANIMS, sizeof h->anims);
     const uint8_t *c = r + MB_CAMERA;
     h->cam_x = c[0] | c[1] << 8 | (uint32_t)c[2] << 16;
     h->cam_z = c[3] | c[4] << 8 | (uint32_t)c[5] << 16;
@@ -594,12 +686,12 @@ cat > "$D/accel.c" <<'ZP_END_OF_FILE'
 /* The Pi's side of the handshake (accel.py): accel_poll does one step, so the same code runs forever on the Pi
  * (main.c) or a step at a time under the tests (the pipe transport).
  *
- * The default (marked present with PRESENT_MARK): the maths, and the occlusion: the frame rasterised here, as
- * fill_poly would, only to see which polygon each pixel ends with; the list has only the polygons that show and
- * the figure cells not wholly hidden, and the Z80 draws the view from it (fill.c, encode_visible).  --no-cull: the
- * whole list, as the Python's.  --fill (FILL_MARK): the Pi draws the whole view itself (the sky, the ground, the
- * street dots and the buildings) and sends it into the shadow Layer 2 in one pass; the Z80 neither clears the
- * view nor draws the dots, and gets only the figures' list (encode_figs).  That needs a fast link: 32K a frame. */
+ * The maths (marked present with DOTS_MARK): the buildings, and the occlusion: the frame rasterised here, as
+ * fill_poly would, only to see which polygon each pixel ends with; the list has only what shows of each, and the
+ * figures, rounds and particles placed (figs.c); the Z80 clears the view and draws it.  --fill (FILL_MARK): the Pi
+ * draws the view itself (the sky, the ground, the street dots and the buildings) and sends what has changed in the
+ * buffer as rectangles and spans for the Z80 to fill (fill.c, encode_changes), then, in a second list, the figures
+ * and the rest.  --no-cull (PRESENT_MARK): the whole list, as the Python's; the Z80 places the figures. */
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -607,6 +699,10 @@ cat > "$D/accel.c" <<'ZP_END_OF_FILE'
 #include "piaccel.h"
 
 static const uint32_t MAILBOX = SRAM_BASE + MAILBOX_PAGE * 0x2000u;
+
+#define TURN_FRAMES 100                  /* comparing (pi_cfg_fill 2): drawing the view, then the maths only, each */
+#define QUIET_FRAMES 500                 /* quiet: every so many (15 to 20 s: a line or two always there to fetch) */
+#define LIST2_ROOM 1500                  /* kept for the second list (--fill) */
 
 static double now_ms(void)
 {
@@ -627,8 +723,12 @@ void accel_init(PiAccel *a, PiDebug *d, void (*log)(const char *))
     a->fill = 0;
     a->cull = 1;
     a->strips = 1;
+    a->delta = 1;
     a->grey_roofs = 0;
     a->own_trig = 1;
+    a->turn_frames = TURN_FRAMES;
+    a->quiet_frames = QUIET_FRAMES;
+    a->list_room = MB_LIST_MAX - MB_LIST - LIST2_ROOM;
 }
 
 const char *poll_name(PollResult r)
@@ -651,69 +751,27 @@ static int put1(PiAccel *a, unsigned offset, uint8_t value)
 static Entry entries[MAX_ENTRIES], bentries[MAX_ENTRIES], fentries[MAX_ENTRIES];
 static Frame frame = {entries, 0, MAX_ENTRIES, 0, 0};      /* the whole frame: buildings and figures */
 static Frame bframe = {bentries, 0, MAX_ENTRIES, 0, 0};    /* the buildings (stage A) */
-static Frame fframe = {fentries, 0, MAX_ENTRIES, 0, 0};    /* the figure cells (stage B) */
+static Frame fframe = {fentries, 0, MAX_FIGS, 0, 0};       /* the figures (stage B) */
+static Shots shots;                                        /*   and the rounds and particles */
 
 /* the frame's map rows, camera and figures: kept from stage A to stage B */
 static uint8_t map[GRID_MAX * GRID_MAX], col[GRID_MAX * GRID_MAX];
 static uint8_t mapc[GRID_MAX * GRID_MAX], colc[GRID_MAX * GRID_MAX];   /* the whole map, copied (map_ver) */
-static uint8_t marks[GRID_MAX * GRID_MAX];                             /* the figures' cells, from their records */
 static View view;
 static City city;
 static uint8_t buf[192 * 256];          /* the view as filled here (stage A) */
 static uint16_t owner[192 * 256];       /*   and which building drew each pixel last */
-#define MAX_FIGS 96
-static Fig figs[MAX_FIGS];
 
-/* the monsters and humans the Z80 will draw (its records in the zombie page): where each is, its size and its
- * cell, so a figure cell's rectangle on the screen is tight (fill.c), and the cells they mark in city_map (marks:
- * the Pi's map copy has none of its own); 0, or -4 the link */
+/* what the Z80 has packed for us to place (pi_figs): the figures, rounds and particles; 0, or -4 the link */
 static int read_figs(PiAccel *a, const Header *h)
 {
-    static uint8_t zr[64 * 40], hr[64 * 20];
-    int nz = h->nmon, nh = h->human_max, g = h->grid;
-    city.nfigs = 0;
-    memset(marks, 0, sizeof marks);
-    if (h->zrec < 31 || h->hrec < 13 || (size_t)nz * h->zrec > sizeof zr || (size_t)nh * h->hrec > sizeof hr)
-        return 0;                        /* (not the layout this knows) */
-    if (dbg_read_sram(a->d, page_address(h->fig_page, h->zombies_at), zr, (size_t)nz * h->zrec) ||
-        dbg_read_sram(a->d, page_address(h->fig_page, h->humans_at), hr, (size_t)nh * h->hrec))
+    static uint8_t block[MB_FIGS_MAX];
+    if (h->figs_len < PIF_RECS || h->figs_len > MB_FIGS_MAX) {
+        memset(block, 0, PIF_RECS);      /* (none: pi_figs always writes the header) */
+    } else if (dbg_read_sram(a->d, MAILBOX + MB_FIGS, block, (size_t)h->figs_len)) {
         return -4;
-    int n = 0;
-    for (int k = 0; k < nz; k++) {      /* zombie records: +0,1 x, +2,3 z (8.8 cells = world units), +10 active,
-                                         * +15 type, +19,20 the cell it marks ($FF none), +21,22 feet */
-        const uint8_t *r = zr + k * h->zrec;
-        if (r[19] < g && r[20] < g)
-            marks[r[20] * g + r[19]] |= 0x80;            /* (CELL_ZOMBIE) */
-        if (!(r[10] & 1) || n >= MAX_FIGS)
-            continue;
-        Fig *f = &figs[n++];
-        f->x = r[0] | r[1] << 8;
-        f->z = r[2] | r[3] << 8;
-        int y = r[21] | r[22] << 8;
-        f->y = y & 0x8000 ? y - 0x10000 : y;
-        static const int H[7] = {26, 26, 13, 52, 64, 64, 597};   /* ZOMBIE_H, fast, GHOUL_H, LICH_H, ghost,
-                                                                  * banshee, DEVIL_H */
-        f->h = r[15] < 7 ? H[r[15]] : 64;
-        f->hw = f->h / 2 + 16;
-        f->cell = r[3] * g + r[1];       /* (zombie_cell: its x and z cells) */
     }
-    for (int k = 0; k < nh; k++) {      /* humans: +0,1 x, +2,3 z, +4,5 feet, +6 state, +11,12 the cell marked */
-        const uint8_t *r = hr + k * h->hrec;
-        if (r[6] == 0 || r[11] >= g || r[12] >= g)
-            continue;
-        marks[r[12] * g + r[11]] |= 0x40;                /* (CELL_HUMAN) */
-        if (n >= MAX_FIGS)
-            continue;
-        Fig *f = &figs[n++];
-        f->x = r[0] | r[1] << 8;
-        f->z = r[2] | r[3] << 8;
-        int y = r[4] | r[5] << 8;
-        f->y = y & 0x8000 ? y - 0x10000 : y;
-        f->h = 32;
-        f->hw = 24;
-        f->cell = r[12] * g + r[11];
-    }
-    city.nfigs = n;
+    place_figs(&view, &city, h, block, &fframe, &shots);
     return 0;
 }
 
@@ -746,7 +804,9 @@ static int setup_view(PiAccel *a, const Header *h, int copy)
         j0 = 0;
     if (j1 > g - 1)
         j1 = g - 1;
-    City c = {&view, map, col, j0, j1, h->htab, figs, 0};
+    static int htab[32];                 /* (kept for stage B, as the map is) */
+    memcpy(htab, h->htab, sizeof htab);
+    City c = {&view, map, col, j0, j1, htab};
     city = c;
     if (j0 > j1)
         return 0;
@@ -766,6 +826,66 @@ static int setup_view(PiAccel *a, const Header *h, int copy)
         map[k] = mapc[j0 * g + k] & 0x3F;                /* (no marks: CELL_ZOMBIE, CELL_HUMAN) */
     memcpy(col, colc + j0 * g, n);
     return 0;
+}
+
+/* ---- the log: frames timed ---- */
+
+#define LOG_FRAMES 50                    /* a line every so many */
+#define TURN_SKIP 5                      /* each turn's first few not counted (the change, the buffers drawn afresh) */
+
+static void stat_clear(PiAccel *a)
+{
+    a->st_n = a->st_gaps = 0;
+    a->st_period = a->st_ms = a->st_maths = a->st_send = a->st_wait = a->st_figs = 0;
+    a->st_rd = a->st_wr = a->st_sent = 0;
+}
+
+/* the means since the last line: the Next's whole frame (from one camera to the next: what it runs at), and where the
+ * Pi's time in it went.  waiting: the Pi waiting for the Next to move the figures */
+static void stat_say(PiAccel *a)
+{
+    char msg[400];
+    double n = a->st_n, p = a->st_gaps ? a->st_period / a->st_gaps : 0;
+    if (!a->st_n)
+        return;
+    snprintf(msg, sizeof msg, "%s: %d frames, %.1f ms each (%.1f fps); the Pi %.1f ms: buildings %.1f, view %.1f, "
+             "waiting %.1f, figures and list %.1f; the link: %.0f bytes read, %.0f written (view %.0f); "
+             "%lu errors", a->fill ? "Pi draws" : a->cull ? "Pi's maths" : "whole list", a->st_n, p,
+             p > 0 ? 1000 / p : 0, a->st_ms / n, a->st_maths / n, a->st_send / n, a->st_wait / n, a->st_figs / n,
+             a->st_rd / n, a->st_wr / n, a->st_sent / n, a->errors);
+    say(a, msg);
+    stat_clear(a);
+}
+
+static void stat_add(PiAccel *a, int seq)
+{
+    double gap = a->t0 - a->t_start;
+    int next = ((seq - a->st_seq) & 255) == 1;
+    a->t_start = a->t0;
+    a->st_seq = seq;
+    unsigned long rd = a->d->rd_bytes - a->rd0, wr = a->d->wr_bytes - a->wr0;
+    a->rd0 = a->d->rd_bytes;
+    a->wr0 = a->d->wr_bytes;
+    a->turn++;
+    if (a->st_skip > 0) {
+        a->st_skip--;
+        return;
+    }
+    if (next && gap < 1000) {            /* (the frame before this one's: not over a pause) */
+        a->st_period += gap;
+        a->st_gaps++;
+    }
+    a->st_n++;
+    a->st_ms += a->last_ms;
+    a->st_maths += a->t_maths;
+    a->st_send += a->t_send;
+    a->st_wait += a->t_wait;
+    a->st_figs += a->t_figs;
+    a->st_rd += rd;
+    a->st_wr += wr;
+    a->st_sent += a->fill ? a->last_sent : 0;
+    if (!a->compare && a->st_n >= (a->quiet ? a->quiet_frames : LOG_FRAMES))
+        stat_say(a);
 }
 
 /* the frame over: the stats, the error code, DoneSeq, then the status */
@@ -802,6 +922,8 @@ static PollResult finish_frame(PiAccel *a, int seq, int len, int polys)
     a->have_seq = 1;
     a->last_seq = seq;
     a->pending = 0;
+    if (status == ST_DONE)
+        stat_add(a, seq);
     return status == ST_DONE ? P_DONE : P_ERROR;
 }
 
@@ -814,12 +936,101 @@ static int put_list(PiAccel *a, const uint8_t *list, int len)
     return 0;
 }
 
-static uint8_t list[MB_SIZE - MB_LIST];
+static uint8_t list[MB_LIST_MAX - MB_LIST];
 
-/* --fill: the whole view drawn here (the sky and the ground as clear_screen does them, the street dots, the
- * buildings: buf) sent into the shadow Layer 2 in one pass (rows 0 to VIEW_H - 1); 0, -3, -4 */
-static int send_view(PiAccel *a, const Header *h)
+/* --fill, delta: what the Pi knows of each Layer 2 buffer (by its first 8K page): a copy of it as the Pi left
+ * it, and the pixels drawn over since (the figures, rounds and particles, the sights: drawn again next time) */
+typedef struct {
+    int page, valid, used;
+    uint8_t img[192 * 256];
+    uint8_t dirty[192 * 256];            /* 1: drawn over since (by the Z80, or from the second list) */
+} Copy;
+static Copy copies[2];
+static int copy_tick;
+
+static Copy *copy_for(int page)
 {
+    Copy *c = NULL;
+    for (int k = 0; k < 2; k++)
+        if (copies[k].page == page && copies[k].used)
+            c = &copies[k];
+    if (!c) {                            /* a new page: the copy used longest ago */
+        c = copies[0].used <= copies[1].used ? &copies[0] : &copies[1];
+        c->page = page;
+        c->valid = 0;
+    }
+    c->used = ++copy_tick;
+    return c;
+}
+
+static void mark(Copy *c, int view_h, int x0, int y0, int x1, int y1)   /* (the corners either way round) */
+{
+    if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+    if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+    if (x1 > 255)
+        x1 = 255;
+    for (int y = y0; y <= y1 && y < view_h; y++)
+        memset(c->dirty + y * 256 + x0, 1, (size_t)(x1 - x0 + 1));
+}
+
+/* The boxes the Z80 drew in last frame after the Pi's lists (pi_end): marked in that buffer's copy */
+static int read_dirty(PiAccel *a, const Header *h)
+{
+    enum { HEAD = MB_DIRTY - MB_DIRTY_PAGE, FIRST = 20 };   /* (the sights' boxes in one go) */
+    uint8_t d[HEAD + 255 * 4];
+    if (dbg_read_sram(a->d, MAILBOX + MB_DIRTY_PAGE, d, HEAD + FIRST * 4))
+        return -4;
+    int n = d[1];
+    if (n > (MB_SIZE - MB_DIRTY) / 4)
+        n = (MB_SIZE - MB_DIRTY) / 4;
+    if (n > FIRST && dbg_read_sram(a->d, MAILBOX + MB_DIRTY + FIRST * 4, d + HEAD + FIRST * 4, (size_t)(n - FIRST) * 4))
+        return -4;
+    for (int k = 0; k < 2; k++)
+        if (copies[k].used && copies[k].page == d[0])
+            for (const uint8_t *q = d + HEAD; q < d + HEAD + n * 4; q += 4)
+                mark(&copies[k], h->view_h, q[0], q[1], q[2], q[3]);
+    return 0;
+}
+
+#define GAP 24                           /* a run's gap this short sent too (fewer transfers) */
+
+/* the marked rows' changes (need) as pixels, in runs merged over short gaps; 0, or -4 */
+static int send_rows(PiAccel *a, uint32_t base, const uint8_t *need, const uint8_t *rows, int view_h, size_t *sent)
+{
+    for (int y = 0; y < view_h; y++) {
+        if (!rows[y])
+            continue;
+        int y1 = y;
+        while (y1 + 1 < view_h && rows[y1 + 1])
+            y1++;
+        size_t i = (size_t)y * 256, n = (size_t)(y1 + 1) * 256;
+        while (i < n) {
+            if (!need[i]) {
+                i++;
+                continue;
+            }
+            size_t s0 = i, e = i;
+            for (; i < n && i - e <= GAP; i++)   /* to the last change within GAP of the one before */
+                if (need[i])
+                    e = i;
+            e++;
+            if (dbg_write_sram(a->d, base + (uint32_t)s0, buf + s0, e - s0))
+                return -4;
+            *sent += e - s0;
+            i = e;
+        }
+        y = y1;
+    }
+    return 0;
+}
+
+/* --fill: the view drawn here (buf) into the shadow Layer 2 (rows 0 to VIEW_H - 1): only what differs from the Pi's
+ * copy of that buffer, or has been drawn over since, as a list for the Z80 (rows too broken up, as pixels); all of it
+ * as pixels if the copy is unknown (the Pi restarted), or with --no-delta.  Then the list's end and ViewSeq: the Z80
+ * may draw it.  0, -3, -4 */
+static int send_view(PiAccel *a, const Header *h, int seq)
+{
+    static uint8_t need[192 * 256];
     int page = h->canvas_page, last = page + (h->view_h - 1) / 32;
     if (page < 16 || last > 223 || (page <= 0x0E && last >= 0x0A)) {
         char msg[96];
@@ -829,11 +1040,106 @@ static int send_view(PiAccel *a, const Header *h)
     }
     double t1 = now_ms();
     size_t n = (size_t)h->view_h * 256;
-    if (dbg_write_sram(a->d, page_address((unsigned)page, 0), buf, n))
+    uint32_t base = page_address((unsigned)page, 0);
+    if (read_dirty(a, h))
         return -4;
-    a->pixels_bytes += n;
+    Copy *c = copy_for(page);
+    if (h->cleared) {                    /* the Z80 cleared it (DMA): the sky and the ground, its horizon */
+        int sky = h->horizon + ((h->flags & FLAG_WALL) ? 1 : 0);
+        if (sky > h->view_h)
+            sky = h->view_h;
+        memset(c->img, h->sky, (size_t)sky * 256);
+        memset(c->img + sky * 256, h->ground, (size_t)(h->view_h - sky) * 256);
+        memset(c->dirty, 0, sizeof c->dirty);
+        c->valid = 1;
+    }
+    size_t sent = 0;
+    int len = 0;
+    if (a->delta && c->valid) {
+        uint8_t raw[192];
+        memset(raw, 0, sizeof raw);
+        for (size_t k = 0; k < n; k++)
+            need[k] = (uint8_t)(c->dirty[k] | (buf[k] != c->img[k]));
+        len = encode_changes(buf, need, h->view_h, raw, list, (size_t)a->list_room, &a->last_changes);
+        if (len < 0) {                   /* (too much for the list) */
+            len = 0;
+            memset(raw, 1, sizeof raw);
+        }
+        if (send_rows(a, base, need, raw, h->view_h, &sent))
+            return -4;
+    } else {
+        if (dbg_write_sram(a->d, base, buf, n))
+            return -4;
+        sent = n;
+    }
+    list[len++] = LIST_END;
+    uint8_t ready[3] = {(uint8_t)(MB_LIST + len), (uint8_t)((MB_LIST + len) >> 8), (uint8_t)seq};
+    if (dbg_write_sram(a->d, MAILBOX + MB_LIST, list, (size_t)len) ||
+        dbg_write_sram(a->d, MAILBOX + MB_LIST2, ready, 3))          /* (ViewSeq last: the bytes go in order) */
+        return -4;
+    a->list2 = MB_LIST + len;
+    sent += (size_t)len;
+    memcpy(c->img, buf, n);              /* the buffer as it will be */
+    memset(c->dirty, 0, sizeof c->dirty);
+    c->valid = 1;
+    a->pixels_bytes += sent;
+    a->last_sent = sent;
     a->t_send = now_ms() - t1;
     return 0;
+}
+
+/* --fill: what the second list draws over this buffer: drawn again next time */
+static void mark_drawn(const Header *h)
+{
+    Copy *c = NULL;
+    for (int k = 0; k < 2; k++)
+        if (copies[k].used && copies[k].page == h->canvas_page)
+            c = &copies[k];
+    if (!c)
+        return;
+    for (int k = 0; k < fframe.n; k++)
+        mark(c, h->view_h, fframe.e[k].x0, fframe.e[k].y0, fframe.e[k].x1, fframe.e[k].y1);
+    for (int k = 0; k < shots.nlines; k++)
+        mark(c, h->view_h, shots.lines[k].x0, shots.lines[k].y0, shots.lines[k].x1, shots.lines[k].y1);
+    for (int k = 0; k < shots.nparts; k++) {
+        const Part *p = &shots.parts[k];
+        mark(c, h->view_h, p->x, p->y, p->x + p->size - 1, p->y + p->size - 1);
+    }
+}
+
+/* the rounds, the particles and the list's end after len bytes of out; the length, or -1 */
+static int put_shots(uint8_t *out, size_t len, size_t cap)
+{
+    for (int k = 0; k < shots.nlines; k++) {
+        const Line *l = &shots.lines[k];
+        if (len + 6 > cap)
+            return -1;
+        out[len++] = LIST_LINE;
+        out[len++] = l->x0;
+        out[len++] = l->y0;
+        out[len++] = l->x1;
+        out[len++] = l->y1;
+        out[len++] = l->col;
+    }
+    for (int k = 0; k < shots.nparts;) {  /* in their order (some lie over others), one size to an entry */
+        int n = 1, size = shots.parts[k].size;
+        while (k + n < shots.nparts && shots.parts[k + n].size == size)
+            n++;
+        if (len + 3 + 3 * (size_t)n > cap)
+            return -1;
+        out[len++] = LIST_PARTS;
+        out[len++] = (uint8_t)size;
+        out[len++] = (uint8_t)n;
+        for (; n > 0; n--, k++) {
+            out[len++] = shots.parts[k].x;
+            out[len++] = shots.parts[k].y;
+            out[len++] = shots.parts[k].col;
+        }
+    }
+    if (len + 1 > cap)
+        return -1;
+    out[len++] = LIST_END;
+    return (int)len;
 }
 
 /* Stage A (as soon as the camera is posted, while the Next moves the figures): the buildings, filled here to see
@@ -862,7 +1168,7 @@ static PollResult stage_a(PiAccel *a, const Header *h, int seq)
     a->t_maths = now_ms() - a->t0;
     a->t_send = 0;
     if (a->fill) {
-        r = send_view(a, h);
+        r = send_view(a, h, seq);
         if (r == -4)
             return P_LINK;
         if (r < 0)
@@ -870,46 +1176,60 @@ static PollResult stage_a(PiAccel *a, const Header *h, int seq)
     }
     a->pending = 1;
     a->pend_seq = seq;
+    a->t_wait = now_ms();
     return P_WAITING;
 }
 
-/* Stage B (the figures have moved: FigsSeq = FrameSeq): their cells merged in, then the list */
+/* Stage B (the figures have moved: FigsSeq = FrameSeq): placed, then the list (--fill: the second) */
 static PollResult stage_b(PiAccel *a, const Header *h)
 {
-    int seq = a->pend_seq;
+    int seq = a->pend_seq, len;
     double t1 = now_ms();
+    a->t_wait = t1 - a->t_wait;
     if (read_figs(a, h))
         return P_LINK;
-    city_figs(&view, &city, marks, &fframe);
+    if (a->fill) {
+        size_t cap = (size_t)(MB_LIST_MAX - a->list2);
+        len = encode_figs(&fframe, shots.placed, &bframe, h->view_h, buf, owner, list, cap, &a->last_figs,
+                          &a->last_redo);
+        if (len >= 0)
+            len = put_shots(list, (size_t)len, cap);
+        if (len >= 0) {
+            mark_drawn(h);
+            if (dbg_write_sram(a->d, MAILBOX + (unsigned)a->list2, list, (size_t)len))
+                return P_LINK;
+        }
+        a->t_figs = now_ms() - t1;
+        return finish_frame(a, seq, len, bframe.polys);
+    }
     merge_figs(&bframe, &fframe, &frame);
     if (frame.full)
         return finish_frame(a, seq, -1, 0);
-    int len;
-    if (a->fill) {
-        len = encode_figs(&frame, &bframe, h->view_h, a->grey_roofs ? h->grey : -1, owner, list, sizeof list,
-                          &a->last_figs, &a->last_redo);
-    } else {                             /* the dots first (behind everything), then what shows */
-        static uint8_t pts[1024][2];
-        int nd = city_dots_list(&view, &city, h->dot_r, pts, 1024);
-        size_t d = 0;
-        for (int k = 0; k < nd; k += 255) {
-            int m = nd - k < 255 ? nd - k : 255;
-            list[d++] = LIST_DOTS;
-            list[d++] = (uint8_t)m;
-            for (int q = 0; q < m; q++) {
-                list[d++] = pts[k + q][0];
-                list[d++] = pts[k + q][1];
-            }
+    /* the dots first (behind everything), then what shows */
+    static uint8_t pts[1024][2];
+    int nd = city_dots_list(&view, &city, h->dot_r, pts, 1024);
+    size_t d = 0;
+    for (int k = 0; k < nd; k += 255) {
+        int m = nd - k < 255 ? nd - k : 255;
+        list[d++] = LIST_DOTS;
+        list[d++] = (uint8_t)m;
+        for (int q = 0; q < m; q++) {
+            list[d++] = pts[k + q][0];
+            list[d++] = pts[k + q][1];
         }
-        len = -1;
-        if (a->strips)
-            len = encode_strips(&frame, &bframe, h->view_h, owner, list + d, sizeof list - d, &a->last_figs,
-                                &a->last_redo);
-        if (len == -1)                   /* (too many strips for the mailbox: the polygons) */
-            len = encode_visible(&frame, &bframe, h->view_h, owner, list + d, sizeof list - d, &a->last_figs,
-                                 &a->last_redo);
+    }
+    len = -1;
+    if (a->strips) {
+        len = encode_strips(&frame, shots.placed, &bframe, h->view_h, owner, list + d, sizeof list - d, &a->last_figs,
+                            &a->last_redo);
         if (len >= 0)
-            len += (int)d;
+            len = put_shots(list, d + (size_t)len, sizeof list);
+    }
+    if (len == -1) {                     /* (too many strips for the mailbox: the polygons) */
+        len = encode_visible(&frame, shots.placed, &bframe, h->view_h, owner, list + d, sizeof list - d,
+                             &a->last_figs, &a->last_redo);
+        if (len >= 0)
+            len = put_shots(list, d + (size_t)len, sizeof list);
     }
     if (len >= 0 && put_list(a, list, len))
         return P_LINK;
@@ -955,22 +1275,35 @@ PollResult accel_poll(PiAccel *a)
             a->d->read_hz = (uint32_t)(up * 1000000.0 / 256);
         if (down >= 0x0020 && down <= 0x3200)
             a->d->write_hz = (uint32_t)(down * 1000000.0 / 256);
-        a->quiet = raw[MB_CFG_QUIET] != 0;
         a->grey_roofs = raw[MB_CFG_FILL] != 0 && !a->true_roofs;  /* (the Pi drawing: its roofs mid grey, to see
                                                                    * it is; --true-roofs: not) */
         int fill = raw[MB_CFG_FILL] != 0;
-        char msg[120];
+        a->compare = raw[MB_CFG_FILL] == 2 && a->cull;
+        a->quiet = raw[MB_CFG_QUIET] != 0 && !a->compare;   /* (comparing is for its log) */
+        a->turn = 0;
+        a->st_skip = TURN_SKIP;
+        stat_clear(a);
+        char msg[200];
         snprintf(msg, sizeof msg, "settings: reading at %.2f MHz, writing at %.2f MHz, %s, %s",
                  a->d->read_hz / 1e6, a->d->write_hz / 1e6, a->quiet ? "quiet" : "logging",
-                 fill ? "the Pi drawing the view" : "the Next drawing");
-        if (!a->quiet)
-            say(a, msg);
+                 a->compare ? "comparing: the Pi drawing the view, then its maths only, by turns"
+                 : fill ? "the Pi drawing the view" : "the Next drawing");
+        say(a, msg);                     /* (quiet or not: an empty log is a Pi that never met the game) */
         if (a->cull)                     /* (drawing changes hands: the mark below, frames by the old one let go) */
             a->fill = fill;
     }
+    if (a->compare && !a->pending && a->turn >= a->turn_frames) {       /* the other way's turn */
+        stat_say(a);
+        a->fill = !a->fill;
+        a->turn = 0;
+        a->st_skip = TURN_SKIP;
+        stat_clear(a);
+    }
     uint8_t mark = a->fill ? FILL_MARK : a->cull ? DOTS_MARK : PRESENT_MARK;
-    if (raw[MB_PRESENT] != mark) {       /* a new game (pi_init clears it at start-up) */
-        a->have_seq = a->pending = a->have_map = 0;
+    if (raw[MB_PRESENT] != mark) {
+        a->pending = 0;
+        if (raw[MB_PRESENT] == 0)        /* a new game (pi_init clears it at start-up); else only the mark changes */
+            a->have_seq = a->have_map = 0;
         return put1(a, MB_PRESENT, mark) ? P_LINK : P_ATTACHED;
     }
     if (a->pending) {
@@ -1016,8 +1349,6 @@ cat > "$D/city.c" <<'ZP_END_OF_FILE'
 #define WALK_R 320                       /* WALK_TRY's margin */
 #define BLD_R 256                        /* draw_bld's cull radius */
 #define SCREEN_W 256
-#define FIG_MARGIN 2                     /* a figure cell with no record found: this many cells round it, */
-#define FIG_TOP 2048                     /*   up to this far above the camera (flying ghosts, the devil) */
 #define FIG_PX 2                         /* a figure's rectangle: this many pixels more each side */
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -1026,10 +1357,6 @@ cat > "$D/city.c" <<'ZP_END_OF_FILE'
 /* a face's corners: index = x + 2 z + 4 top; faces -X, +X, -Z, +Z, roof */
 static const int FACES[5][4] = {{0, 2, 6, 4}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 3, 7, 6}, {4, 5, 7, 6}};
 static const int PLANES[5] = {1, 2, 4, 8, 16};   /* near, left, right, top, bottom */
-
-typedef struct {
-    double X, Y, Z;
-} P3;
 
 typedef struct {
     P3 p;
@@ -1079,7 +1406,7 @@ static void yaw_space(const View *v, double dx, double dz, double *X, double *Z1
     *Z1 = dx * v->sy + dz * v->cyw;
 }
 
-static P3 camera_space_d(const View *v, double x, double y, double z)
+P3 camera_space_d(const View *v, double x, double y, double z)
 {
     double X, Z1, dy = y - v->uy;
     yaw_space(v, x - v->ux, z - v->uz, &X, &Z1);
@@ -1092,7 +1419,7 @@ static P3 camera_space(const View *v, int x, int y, int z)
     return camera_space_d(v, x, y, z);
 }
 
-static int outcode(const View *v, P3 p)
+int outcode(const View *v, P3 p)
 {
     int oc = p.Z < v->nr ? 1 : 0;
     if (p.X < -p.Z)
@@ -1106,7 +1433,7 @@ static int outcode(const View *v, P3 p)
     return oc;
 }
 
-static double dist(const View *v, P3 p, int plane)
+double plane_dist(const View *v, P3 p, int plane)
 {
     switch (plane) {
     case 1: return p.Z - v->nr;
@@ -1123,7 +1450,7 @@ static int clampi(int a, int lo, int hi)
 }
 
 /* int(abs(a) * 128 / Z + 0.5) with a's sign, as city.py's project (kept in range before the conversion) */
-static int scaled(double a, double Z)
+int scaled(double a, double Z)
 {
     double m = fabs(a) * 128 / Z + 0.5;
     if (m > 1e6)
@@ -1132,7 +1459,7 @@ static int scaled(double a, double Z)
     return a >= 0 ? k : -k;
 }
 
-static void project(const View *v, P3 p, int on, uint8_t *xy)
+void project(const View *v, P3 p, int on, uint8_t *xy)
 {
     int x = 128 + scaled(p.X, p.Z);
     int y = v->cy - scaled(p.Y, p.Z);
@@ -1152,10 +1479,10 @@ static int clip(const View *v, V *poly, int n, int planes)
             continue;
         int m = 0;
         V s = poly[n - 1];
-        double sd = dist(v, s.p, plane);
+        double sd = plane_dist(v, s.p, plane);
         for (int k = 0; k < n; k++) {
             V e = poly[k];
-            double ed = dist(v, e.p, plane);
+            double ed = plane_dist(v, e.p, plane);
             if ((ed >= 0) != (sd >= 0)) {
                 double t = sd / (sd - ed);
                 P3 r = {s.p.X + (e.p.X - s.p.X) * t, s.p.Y + (e.p.Y - s.p.Y) * t, s.p.Z + (e.p.Z - s.p.Z) * t};
@@ -1258,7 +1585,7 @@ static void emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
 
 /* The screen rectangle of the box xa..xb, ya..yb, za..zb, into (lo, hi) as (x0, y0, x1, y1), widened; the
  * whole view if any of it is behind the near plane */
-static void box_rect(const View *v, double xa, double xb, double ya, double yb, double za, double zb, int *r)
+void box_rect(const View *v, double xa, double xb, double ya, double yb, double za, double zb, int *r)
 {
     double xs[2] = {xa, xb}, ys[2] = {ya, yb}, zs[2] = {za, zb};
     for (int k = 0; k < 8; k++) {
@@ -1276,28 +1603,6 @@ static void box_rect(const View *v, double xa, double xb, double ya, double yb, 
         if (x + FIG_PX > r[2]) r[2] = x + FIG_PX;
         if (y + FIG_PX > r[3]) r[3] = y + FIG_PX;
     }
-}
-
-/* A figure cell's rectangle on the screen at most: its figures' boxes (where they are, their height and width),
- * or with none found the box FIG_MARGIN cells round it, from the ground to FIG_TOP above the camera */
-static void fig_rect(const View *v, const City *c, int i, int j, Entry *e)
-{
-    int r[4] = {100000, 100000, -100000, -100000}, found = 0;
-    int cell = j * v->grid + i;
-    for (int k = 0; k < c->nfigs; k++) {
-        const Fig *f = &c->figs[k];
-        if (f->cell != cell)
-            continue;
-        box_rect(v, f->x - f->hw, f->x + f->hw, f->y, f->y + f->h, f->z - f->hw, f->z + f->hw, r);
-        found = 1;
-    }
-    if (!found)
-        box_rect(v, (i - FIG_MARGIN) * CELL, (i + 1 + FIG_MARGIN) * CELL, 0, (v->uy > 0 ? v->uy : 0) + FIG_TOP,
-                 (j - FIG_MARGIN) * CELL, (j + 1 + FIG_MARGIN) * CELL, r);
-    e->x0 = (uint8_t)clampi(r[0], 0, SCREEN_W - 1);
-    e->y0 = (uint8_t)clampi(r[1], 0, v->view_h - 1);
-    e->x1 = (uint8_t)clampi(r[2], 0, SCREEN_W - 1);
-    e->y1 = (uint8_t)clampi(r[3], 0, v->view_h - 1);
 }
 
 static void building(const View *v, const City *c, int i, int j, int byte, Frame *o)
@@ -1403,7 +1708,9 @@ void city_frame(const View *v, const City *c, Frame *o)
                 if (e) {
                     e->kind = E_FIG;
                     e->idx = (uint16_t)(j * v->grid + i);
-                    fig_rect(v, c, i, j, e);
+                    e->x0 = e->y0 = 0;   /* (its place isn't needed: the Z80 does it) */
+                    e->x1 = SCREEN_W - 1;
+                    e->y1 = (uint8_t)(v->view_h - 1);
                 }
             }
         }
@@ -1456,32 +1763,16 @@ void city_dots(const View *v, const City *c, int dot_r, int col, uint8_t *buf)
         buf[pts[k][1] * 256 + pts[k][0]] = (uint8_t)col;
 }
 
-void city_figs(const View *v, const City *c, const uint8_t *marks, Frame *o)
+int cell_ord(const View *v, const City *c, int i, int j)
 {
-    o->n = o->full = o->polys = 0;
-    int r = v->r, n = 2 * r + 1, g = v->grid;
-    for (int kj = 0; kj < n; kj++) {
-        int j = row_at(v->cz, r, kj);
-        for (int ki = 0; ki < n; ki++) {
-            int i = row_at(v->cx, r, ki);
-            cur_ord = kj * n + ki;
-            int byte = code_at(c, i, j);
-            if (byte < 0)
-                continue;
-            if (i != v->cx && walk_out(v, i, j))
-                continue;
-            if ((byte & CELL_CODE) == v->vd)
-                continue;
-            if (!marks[j * g + i])
-                continue;
-            Entry *e = add(o);
-            if (e) {
-                e->kind = E_FIG;
-                e->idx = (uint16_t)(j * g + i);
-                fig_rect(v, c, i, j, e);
-            }
-        }
-    }
+    int r = v->r, n = 2 * r + 1, di = i - v->cx, dj = j - v->cz;
+    if (di < -r || di > r || dj < -r || dj > r)
+        return -1;
+    int byte = code_at(c, i, j);
+    if (byte < 0 || (byte & CELL_CODE) == v->vd || (i != v->cx && walk_out(v, i, j)))
+        return -1;
+    int ki = di < 0 ? di + r : 2 * r - di, kj = dj < 0 ? dj + r : 2 * r - dj;   /* (row_at's k) */
+    return kj * n + ki;
 }
 
 void merge_figs(const Frame *b, const Frame *figs, Frame *out)
@@ -1504,23 +1795,280 @@ void merge_figs(const Frame *b, const Frame *figs, Frame *out)
     out->full = b->full || figs->full;
 }
 ZP_END_OF_FILE
+cat > "$D/figs.c" <<'ZP_END_OF_FILE'
+/* The figures, rounds and particles the Z80 packed (pi_pack.asm, at MB_FIGS), placed on the screen: the Z80 only draws
+ * them (pi_draw.asm).  Each follows the Z80's own routine, which still runs when there's no Pi: the figures fig_draw,
+ * fig_size, zfig_sel and gfig_sel (zombie.asm) and hum_sel (human.asm); the rounds draw_bullets, draw_rocket and
+ * draw_fireball, the particles draw_particles (city2.asm).  Their places are worked out in floating point, from the
+ * camera's fraction and the Pi's own trig, so they move with the buildings. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "piaccel.h"
+
+#define ZT_GHOUL 2                       /* the types (zombie.asm): 0 a zombie, 1 a fast one */
+#define ZT_LICH 3
+#define ZT_GHOST 4
+#define ZT_BANSHEE 5
+#define ZT_DEVIL 6
+#define HUM_WAVING 5
+#define DEVIL_H 597
+#define MIN_H 3                          /* GFX_MIN_H: not drawn smaller */
+#define LICH_Z 27                        /* (nearer: over 255 rows) */
+#define PART_NEAR3 160                   /* particles nearer: 3 x 3 pixels, */
+#define PART_NEAR2 448                   /*   2 x 2 */
+enum { A_ZOMBIE, A_FAST, A_GHOUL, A_LICH, A_GHOST, A_BANSHEE, A_STAND, A_WAVE, A_RUN };   /* Header.anims */
+
+static int w16(const uint8_t *p)
+{
+    return p[0] | p[1] << 8;
+}
+
+static int s16(const uint8_t *p)
+{
+    int v = w16(p);
+    return v & 0x8000 ? v - 0x10000 : v;
+}
+
+static int clampi(int a, int lo, int hi)
+{
+    return a < lo ? lo : a > hi ? hi : a;
+}
+
+static int fmul(int a, int f)            /* a * f / 256 towards 0, as the Z80's */
+{
+    int m = abs(a) * abs(f) >> 8;
+    return (a < 0) != (f < 0) ? -m : m;
+}
+
+/* a walker's way (0 +z, 1 +x, 2 -z, 3 -x) as seen: 0 front, 1 side, 2 rear; 0x80: mirrored (face_tab) */
+static int facing(int way, int yaw)
+{
+    static const uint8_t tab[4] = {2, 1 | 0x80, 0, 1};
+    return tab[(way * 64 - yaw + 32) >> 6 & 3];
+}
+
+/* its purpose (bit 7: mirrored) and frame */
+static int choose(const Header *h, const uint8_t *r, int zanim, int hanim, int *frame)
+{
+    int type = r[1], f;
+    if (type == PIF_HUMAN) {
+        *frame = 0;
+        if (r[7] == 0)
+            return h->anims[A_STAND];
+        if (r[7] == HUM_WAVING) {
+            *frame = hanim >> 2;
+            return h->anims[A_WAVE];
+        }
+        *frame = hanim >> 1;
+        f = facing(r[7] - 1, h->yaw);
+        return (h->anims[A_RUN] + (f & 3)) | (f & 0x80);
+    }
+    if (type >= ZT_GHOST) {              /* a flier: by its velocity across and along the view */
+        int vx = s16(r + 12), vz = s16(r + 14), view = 0, mir = 0;
+        int along = fmul(vx, h->sin_y) + fmul(vz, h->cos_y), across = fmul(vx, h->cos_y) - fmul(vz, h->sin_y);
+        if (abs(along) < abs(across)) {
+            view = 2;
+            mir = across < 0 ? 0 : 0x80;
+        } else if (along > 0) {
+            view = 1;
+        }
+        *frame = zanim >> 2;
+        return (h->anims[type == ZT_BANSHEE ? A_BANSHEE : A_GHOST] + view) | mir;
+    }
+    f = facing(r[7], h->yaw);
+    *frame = r[9] ? 0 : type == ZT_GHOUL ? zanim : type & 1 ? zanim >> 1 : zanim >> 2;
+    *frame = (*frame + r[8]) & 255;
+    return (h->anims[type] + (f & 3)) | (f & 0x80);
+}
+
+static Entry *place(const View *v, const Header *h, const uint8_t *block, const uint8_t *r, Frame *o, Placed *p)
+{
+    int type = r[1], maxh = block[PIF_MAX_H], w16ths = block[PIF_MAX_H + 1];
+    double x = w16(r + 3), z = w16(r + 5), y = s16(r + 10);
+    Entry *e = &o->e[o->n];
+    if (type == ZT_DEVIL) {
+        int q[4] = {100000, 100000, -100000, -100000}, hw = DEVIL_H / 2 + 16;
+        box_rect(v, x - hw, x + hw, y, y + DEVIL_H, z - hw, z + hw, q);
+        if (q[0] > 255 || q[1] >= v->view_h || q[2] < 0 || q[3] < 0)
+            return NULL;
+        e->x0 = (uint8_t)clampi(q[0], 0, 255);
+        e->y0 = (uint8_t)clampi(q[1], 0, v->view_h - 1);
+        e->x1 = (uint8_t)clampi(q[2], 0, 255);
+        e->y1 = (uint8_t)clampi(q[3], 0, v->view_h - 1);
+        p->out[0] = LIST_DEVIL;
+        p->out[1] = r[0];
+        p->len = 2;
+        return e;
+    }
+    int height = block[PIF_HEIGHT + (type == ZT_GHOUL ? 1 : type == ZT_LICH ? 2 : 0)], feet = 1;
+    P3 q = camera_space_d(v, x, y, z);
+    int oc = outcode(v, q);
+    if (oc) {                            /* only its feet under the view: placed by its head */
+        if (oc != 16)
+            return NULL;
+        q = camera_space_d(v, x, y + height, z);
+        if (outcode(v, q))
+            return NULL;
+        feet = 0;
+    }
+    uint8_t xy[2];
+    project(v, q, 0, xy);
+    int rows = scaled(height, q.Z);
+    if (rows > 255 || (type == ZT_LICH && q.Z < LICH_Z))
+        rows = 255;
+    if (rows < MIN_H)
+        return NULL;
+    int shown = rows < maxh ? rows : maxh;   /* (the Z80's level: the largest if it's past it) */
+    int top = feet ? xy[1] - shown + 1 : xy[1] + rows - shown;
+    if (top >= v->view_h)
+        return NULL;
+    int frame, anim = choose(h, r, block[PIF_ZANIM], block[PIF_HANIM], &frame), half = (shown * w16ths / 16 + 1) / 2;
+    e->x0 = (uint8_t)clampi(xy[0] - half, 0, 255);
+    e->x1 = (uint8_t)clampi(xy[0] + half, 0, 255);
+    e->y0 = (uint8_t)clampi(top, 0, v->view_h - 1);
+    e->y1 = (uint8_t)clampi(top + shown - 1, 0, v->view_h - 1);
+    p->out[0] = LIST_SPR;
+    p->out[1] = r[0];
+    p->out[2] = xy[0];
+    p->out[3] = (uint8_t)top;
+    p->out[4] = (uint8_t)rows;
+    p->out[5] = (uint8_t)anim;
+    p->out[6] = (uint8_t)frame;
+    p->out[7] = r[2];
+    p->len = 8;
+    return e;
+}
+
+static void line(Shots *s, int x0, int y0, int x1, int y1, int col)
+{
+    if (s->nlines < MAX_LINES) {
+        Line l = {(uint8_t)x0, (uint8_t)y0, (uint8_t)x1, (uint8_t)y1, (uint8_t)col};
+        s->lines[s->nlines++] = l;
+    }
+}
+
+/* a point of the world (x, y, z) on the screen: 1 if it's in view */
+static int point(const View *v, const int *w, P3 *q, uint8_t *xy)
+{
+    *q = camera_space_d(v, (uint16_t)w[0], w[1], (uint16_t)w[2]);
+    if (outcode(v, *q))
+        return 0;
+    project(v, *q, 0, xy);
+    return 1;
+}
+
+static void back(const int *head, const uint8_t *way, int d, int *w)   /* rk_back: d back along its path */
+{
+    w[0] = head[0] - fmul(d, s16(way));
+    w[1] = head[1] - fmul(d, s16(way + 4));
+    w[2] = head[2] - fmul(d, s16(way + 2));
+}
+
+static void place_round(const View *v, const uint8_t *block, const uint8_t *r, Shots *s)
+{
+    int head[3] = {w16(r + 2), s16(r + 4), w16(r + 6)}, w[3];
+    uint8_t a[2], b[2];
+    P3 ph, q;
+    if (!point(v, head, &ph, a))
+        return;
+    if (r[0] == PIR_LINE) {              /* from where it was: if that's out of view, from where it comes in */
+        w[0] = w16(r + 8);
+        w[1] = s16(r + 10);
+        w[2] = w16(r + 12);
+        if (!point(v, w, &q, b)) {
+            int oc = outcode(v, q), on = 0;
+            double t = 0;
+            for (int plane = 1; plane <= 16; plane *= 2) {
+                if (!(oc & plane))
+                    continue;
+                double fs = plane_dist(v, q, plane), fe = plane_dist(v, ph, plane), u = -fs / (fe - fs);
+                if (u >= t) {
+                    t = u;
+                    on = plane;
+                }
+            }
+            P3 in = {q.X + t * (ph.X - q.X), q.Y + t * (ph.Y - q.Y), q.Z + t * (ph.Z - q.Z)};
+            project(v, in, on, b);
+        }
+        line(s, a[0], a[1], b[0], b[1], r[1]);
+        return;
+    }
+    const uint8_t *cols = block + PIF_COLS, *lens = block + PIF_LENS;
+    if (r[0] == PIR_FIREBALL) {
+        back(head, r + 8, lens[2], w);
+        if (point(v, w, &q, b))
+            line(s, a[0], a[1], b[0], b[1], cols[3]);
+        if (a[0] < 2 || a[0] > 253 || a[1] < 2 || a[1] >= v->view_h - 2)
+            return;                      /* (the ball whole, or not at all) */
+        line(s, a[0] - 1, a[1] - 1, a[0] + 1, a[1] - 1, cols[2]);
+        line(s, a[0] - 2, a[1], a[0] + 2, a[1], cols[2]);
+        line(s, a[0] - 1, a[1] + 1, a[0] + 1, a[1] + 1, cols[2]);
+        line(s, a[0], a[1] - 2, a[0], a[1] + 2, cols[2]);
+        return;
+    }
+    back(head, r + 8, lens[0], w);       /* a rocket, a missile, a bomb: its streak, its trail behind (a bomb: none) */
+    if (point(v, w, &q, b)) {
+        uint8_t e[2];
+        back(head, r + 8, lens[1], w);
+        if (r[0] == PIR_ROCKET && point(v, w, &q, e))
+            line(s, b[0], b[1], e[0], e[1], cols[1]);
+    } else {
+        b[0] = a[0];
+        b[1] = a[1];
+    }
+    line(s, a[0], a[1], b[0], b[1], cols[0]);
+    if (r[0] == PIR_BOMB && a[0] < 255 && b[0] < 255)    /* (two pixels wide) */
+        line(s, a[0] + 1, a[1], b[0] + 1, b[1], cols[0]);
+}
+
+void place_figs(const View *v, const City *c, const Header *h, const uint8_t *block, Frame *figs, Shots *s)
+{
+    figs->n = figs->full = figs->polys = 0;
+    s->nlines = s->nparts = 0;
+    int nf = block[PIF_NFIG], np = block[PIF_NPART], nr = block[PIF_NRND];
+    if (nf > MAX_FIGS || np > MAX_PARTS ||
+        PIF_RECS + nf * PIF_SIZE + np * PIF_PSIZE + nr * PIF_RSIZE != h->figs_len)
+        return;                          /* (not a block this knows) */
+    const uint8_t *r = block + PIF_RECS;
+    for (int k = 0; k < nf; k++, r += PIF_SIZE) {
+        int ord = cell_ord(v, c, r[4], r[6]);
+        Entry *e = ord < 0 ? NULL : place(v, h, block, r, figs, &s->placed[k]);
+        if (!e)
+            continue;
+        e->kind = E_SPR;
+        e->idx = (uint16_t)k;
+        e->ord = (uint16_t)ord;
+        Entry t = *e;                    /* into the cells' order, after its cell's others */
+        int j = figs->n++;
+        for (; j > 0 && figs->e[j - 1].ord > t.ord; j--)
+            figs->e[j] = figs->e[j - 1];
+        figs->e[j] = t;
+    }
+    for (int k = 0; k < np; k++, r += PIF_PSIZE) {
+        int w[3] = {w16(r), s16(r + 2), w16(r + 4)};
+        P3 q;
+        uint8_t xy[2];
+        if (!point(v, w, &q, xy))
+            continue;
+        Part p = {q.Z < PART_NEAR3 ? 3 : q.Z < PART_NEAR2 ? 2 : 1, xy[0], xy[1], r[6]};
+        s->parts[s->nparts++] = p;
+    }
+    for (int k = 0; k < nr; k++, r += PIF_RSIZE)
+        place_round(v, block, r, s);
+}
+ZP_END_OF_FILE
 cat > "$D/fill.c" <<'ZP_END_OF_FILE'
 /* The polygons filled as the Z80 fills them (city.asm's fill_poly: every edge walked with the same integer DDA
  * into one of two tables, downward edges into TA and upward ones into TB, then each row filled between them), and
  * the lists for the Z80.
  *
- * With the Pi drawing the view, the Z80 still draws the figures (zombie_cell, human_cell), and in the painter's
- * order a figure goes between the buildings behind it and those in front.  So the figures' list is a
- * subsequence of the whole list, in order:
- *   - occlusion first: a polygon that owns no pixel of the Pi's finished picture (wholly hidden by nearer ones)
- *     is left out, and so is a figure cell whose rectangle is wholly covered by polygons after it (the figure
- *     can't show);
- *   - then every figure cell, and every visible polygon after one that touches a "dirty" 8 x 8 tile of the
- *     screen, one a figure (at most its rectangle, Entry.x0..y1) or a polygon already in the list may have
- *     drawn on; each one in the list makes its own tiles dirty.
- * So from the moment a tile turns dirty, everything visible after that touches it is drawn again by the Z80 in
- * order over the Pi's picture: the tile ends up just as the whole list would leave it (a hidden polygon left
- * out only ever drew where later ones draw over it). */
+ * With the Pi drawing the view, the Z80 still draws what has changed, from a list of rectangles and spans
+ * (encode_changes), and then the figures, which go between the buildings behind them and those in front.  So the
+ * figures' list is each figure that isn't wholly hidden, farthest first, and after it the pixels of its rectangle
+ * that nearer buildings own, put back in the picture's own colours (encode_figs).  Nothing else has to be drawn
+ * again, and what's put back needn't be one flat colour a building.
+ */
 #include <string.h>
 
 #include "piaccel.h"
@@ -1544,6 +2092,16 @@ static int put_poly(const Entry *e, int grey, uint8_t *out, size_t cap, size_t *
         out[(*len)++] = e->pts[k][0];
         out[(*len)++] = e->pts[k][1];
     }
+    return 0;
+}
+
+static int put_spr(const Entry *e, const Placed *placed, uint8_t *out, size_t cap, size_t *len)
+{
+    const Placed *p = &placed[e->idx];
+    if (*len + (size_t)p->len > cap)
+        return -1;
+    memcpy(out + *len, p->out, (size_t)p->len);
+    *len += (size_t)p->len;
     return 0;
 }
 
@@ -1580,27 +2138,7 @@ int encode_list(const Frame *f, uint8_t *out, size_t cap)
     return bad ? -2 : finish(f, out, cap, len);
 }
 
-#define TILE 8
-#define TW (256 / TILE)
-#define TH (192 / TILE)
-
-static int rect_dirty(const uint8_t *dirty, const Entry *e)
-{
-    for (int ty = e->y0 / TILE; ty <= e->y1 / TILE; ty++)
-        for (int tx = e->x0 / TILE; tx <= e->x1 / TILE; tx++)
-            if (dirty[ty * TW + tx])
-                return 1;
-    return 0;
-}
-
-static void rect_mark(uint8_t *dirty, const Entry *e)
-{
-    for (int ty = e->y0 / TILE; ty <= e->y1 / TILE; ty++)
-        for (int tx = e->x0 / TILE; tx <= e->x1 / TILE; tx++)
-            dirty[ty * TW + tx] = 1;
-}
-
-/* a figure cell wholly hidden: every pixel of its rectangle drawn last by a polygon after it (a later cell's:
+/* a figure wholly hidden: every pixel of its rectangle drawn last by a polygon after it (a later cell's:
  * its own cell's building comes before it) */
 static int fig_hidden(const Entry *e, const Frame *b, int view_h, const uint16_t *owner)
 {
@@ -1625,8 +2163,8 @@ static void owners(const Frame *f, int view_h, const uint16_t *owner, uint8_t *s
             seen[owner[p] - 1] = 1;
 }
 
-int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
-                   int *figs, int *polys)
+int encode_visible(const Frame *f, const Placed *placed, const Frame *b, int view_h, const uint16_t *owner,
+                   uint8_t *out, size_t cap, int *figs, int *polys)
 {
     static uint8_t seen[MAX_ENTRIES];
     owners(b, view_h, owner, seen);
@@ -1635,10 +2173,10 @@ int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *o
     for (int k = 0; k < f->n; k++) {
         const Entry *e = &f->e[k];
         int r = 0;
-        if (e->kind == E_FIG) {
+        if (e->kind == E_SPR) {
             if (fig_hidden(e, b, view_h, owner))
                 continue;
-            r = put_fig(e, out, cap, &len);
+            r = put_spr(e, placed, out, cap, &len);
             (*figs)++;
         } else if (seen[e->id]) {
             r = put_poly(e, -1, out, cap, &len);
@@ -1647,38 +2185,7 @@ int encode_visible(const Frame *f, const Frame *b, int view_h, const uint16_t *o
         if (r)
             return r;
     }
-    return finish(f, out, cap, len);
-}
-
-int encode_figs(const Frame *f, const Frame *b, int view_h, int grey, const uint16_t *owner, uint8_t *out,
-                size_t cap, int *figs, int *polys)
-{
-    static uint8_t seen[MAX_ENTRIES];    /* a polygon owns a pixel of the picture */
-    uint8_t dirty[TW * TH];
-    owners(b, view_h, owner, seen);
-    memset(dirty, 0, sizeof dirty);
-    int any = 0;
-    size_t len = 0;
-    *figs = *polys = 0;
-    for (int k = 0; k < f->n; k++) {
-        const Entry *e = &f->e[k];
-        int r = 0;
-        if (e->kind == E_FIG) {
-            if (fig_hidden(e, b, view_h, owner))
-                continue;                /* behind buildings: not drawn at all */
-            rect_mark(dirty, e);
-            any = 1;
-            r = put_fig(e, out, cap, &len);
-            (*figs)++;
-        } else if (any && seen[e->id] && rect_dirty(dirty, e)) {
-            rect_mark(dirty, e);
-            r = put_poly(e, grey, out, cap, &len);
-            (*polys)++;
-        }
-        if (r)
-            return r;
-    }
-    return finish(f, out, cap, len);
+    return f->full ? -1 : (int)len;
 }
 
 /* ---- filling (fill_poly) ---- */
@@ -1798,8 +2305,8 @@ static int put_strips(const Entry *e, int view_h, const uint16_t *owner, uint8_t
     return 0;
 }
 
-int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *owner, uint8_t *out, size_t cap,
-                  int *figs, int *strips)
+int encode_strips(const Frame *f, const Placed *placed, const Frame *b, int view_h, const uint16_t *owner,
+                  uint8_t *out, size_t cap, int *figs, int *strips)
 {
     static uint8_t seen[MAX_ENTRIES];
     owners(b, view_h, owner, seen);
@@ -1808,10 +2315,10 @@ int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *ow
     for (int k = 0; k < f->n; k++) {
         const Entry *e = &f->e[k];
         int r = 0;
-        if (e->kind == E_FIG) {
+        if (e->kind == E_SPR) {
             if (fig_hidden(e, b, view_h, owner))
                 continue;
-            r = put_fig(e, out, cap, &len);
+            r = put_spr(e, placed, out, cap, &len);
             (*figs)++;
         } else if (seen[e->id]) {
             r = put_strips(e, view_h, owner, out, cap, &len, strips);
@@ -1819,7 +2326,198 @@ int encode_strips(const Frame *f, const Frame *b, int view_h, const uint16_t *ow
         if (r)
             return r;
     }
-    return finish(f, out, cap, len);
+    return f->full ? -1 : (int)len;
+}
+
+/* ---- pixels as rectangles and spans ---- */
+
+/* A row's piece: pixels n0..n1 must be drawn, in colour c; a0..a1 may be (they're that colour too) */
+typedef struct {
+    uint8_t y, a0, a1, n0, n1, c, taken;
+    int next;                            /* the piece under it, of the same colour (-1 none) */
+} Piece;
+#define MAX_PIECES 6000
+#define RECT_ROWS 3                      /* rows alike, or more: a rectangle (a span costs the Z80 ~300 T, a rectangle ~650) */
+#define DD_MAX_ROWS 32                   /* and at most this many (city.asm: the sound) */
+static Piece pieces[MAX_PIECES];
+static int npieces, row_at[194];         /* each row's first piece */
+
+static int put_rect(int x0, int y0, int x1, int y1, int col, uint8_t *out, size_t cap, size_t *len, int *entries)
+{
+    for (int y = y0; y <= y1; y += DD_MAX_ROWS) {
+        int rows = y1 - y + 1 < DD_MAX_ROWS ? y1 - y + 1 : DD_MAX_ROWS;
+        if (*len + 6 > cap)
+            return -1;
+        out[(*len)++] = LIST_RECT;
+        out[(*len)++] = (uint8_t)x0;
+        out[(*len)++] = (uint8_t)y;
+        out[(*len)++] = (uint8_t)(x1 - x0 + 1);
+        out[(*len)++] = (uint8_t)rows;
+        out[(*len)++] = (uint8_t)col;
+        (*entries)++;
+    }
+    return 0;
+}
+
+/* how many pieces from k down one rectangle can draw; its left and right */
+static int alike(int k, int *x0, int *x1)
+{
+    int lo = 0, hi = 255, n0 = 255, n1 = 0, rows = 0;
+    for (; k >= 0; k = pieces[k].next) {
+        const Piece *p = &pieces[k];
+        if (p->a0 > lo) lo = p->a0;
+        if (p->a1 < hi) hi = p->a1;
+        if (p->n0 < n0) n0 = p->n0;
+        if (p->n1 > n1) n1 = p->n1;
+        if (lo > n0 || hi < n1)
+            break;
+        *x0 = n0;
+        *x1 = n1;
+        rows++;
+    }
+    return rows;
+}
+
+/* the n pieces from k down, no rectangles in them */
+static int put_spans(int k, int n, uint8_t *out, size_t cap, size_t *len, int *entries)
+{
+    int x0, x1;
+    if (n == 0)
+        return 0;
+    if (n <= 2 && alike(k, &x0, &x1) >= n) {
+        if (n == 1) {
+            x0 = pieces[k].n0;
+            x1 = pieces[k].n1;
+        }
+        return put_rect(x0, pieces[k].y, x1, pieces[k].y + n - 1, pieces[k].c, out, cap, len, entries);
+    }
+    if (*len + 4 + 2 * (size_t)n > cap)
+        return -1;
+    out[(*len)++] = LIST_SPANS;
+    out[(*len)++] = pieces[k].c;
+    out[(*len)++] = pieces[k].y;
+    out[(*len)++] = (uint8_t)n;
+    for (; n > 0; n--, k = pieces[k].next) {
+        out[(*len)++] = pieces[k].n0;
+        out[(*len)++] = pieces[k].n1;
+    }
+    (*entries)++;
+    return 0;
+}
+
+/* the marked pixels of rows y0..y1, columns x0..x1 as pieces; wide: a piece may run over unmarked pixels of its colour
+ * (not: only over marked ones).  Rows of more than RAW_SPANS: none, marked in raw (if there is one) */
+static int find_pieces(const uint8_t *buf, const uint8_t *need, int wide, int x0, int y0, int x1, int y1, uint8_t *raw)
+{
+    npieces = 0;
+    for (int y = y0; y <= y1; y++) {
+        const uint8_t *b = buf + y * 256, *m = need + y * 256;
+        int x = x0;
+        row_at[y] = npieces;
+        while (x <= x1) {
+            const uint8_t *f = memchr(m + x, 1, (size_t)(x1 - x + 1));
+            if (!f)
+                break;
+            int a0 = (int)(f - m), n0 = a0, n1 = a0, a1 = a0;
+            uint8_t col = b[n0];
+            if (wide)
+                while (a0 > x && b[a0 - 1] == col)
+                    a0--;
+            while (a1 < x1 && b[a1 + 1] == col && (wide || m[a1 + 1])) {
+                a1++;
+                if (m[a1])
+                    n1 = a1;
+            }
+            if (npieces == MAX_PIECES)
+                return -1;
+            Piece p = {(uint8_t)y, (uint8_t)a0, (uint8_t)a1, (uint8_t)n0, (uint8_t)n1, col, 0, -1};
+            pieces[npieces++] = p;
+            x = a1 + 1;
+        }
+        if (raw && npieces - row_at[y] > RAW_SPANS) {
+            raw[y] = 1;
+            npieces = row_at[y];
+        }
+    }
+    row_at[y1 + 1] = npieces;
+    return 0;
+}
+
+static int put_pieces(int y0, int y1, uint8_t *out, size_t cap, size_t *len, int *entries)
+{
+    for (int y = y0; y < y1; y++) {      /* each piece's one below: its colour, under it */
+        int q = row_at[y + 1];
+        for (int k = row_at[y]; k < row_at[y + 1]; k++) {
+            Piece *p = &pieces[k];
+            while (q < row_at[y + 2] && pieces[q].a1 < p->a0)
+                q++;
+            for (int j = q; j < row_at[y + 2] && pieces[j].a0 <= p->a1; j++)
+                if (!pieces[j].taken && pieces[j].c == p->c) {
+                    p->next = j;
+                    pieces[j].taken = 1;
+                    break;
+                }
+        }
+    }
+    for (int k = 0; k < npieces; k++) {
+        if (pieces[k].taken)
+            continue;                    /* (done with the one above it) */
+        int from = k, n = 0, q = k;      /* the pieces waiting to go as spans */
+        while (q >= 0) {
+            int x0 = 0, x1 = 0, rows = alike(q, &x0, &x1);
+            if (rows >= RECT_ROWS) {
+                if (put_spans(from, n, out, cap, len, entries) ||
+                    put_rect(x0, pieces[q].y, x1, pieces[q].y + rows - 1, pieces[q].c, out, cap, len, entries))
+                    return -1;
+                while (rows-- > 0)
+                    q = pieces[q].next;
+                from = q;
+                n = 0;
+            } else {
+                q = pieces[q].next;
+                n++;
+            }
+        }
+        if (put_spans(from, n, out, cap, len, entries))
+            return -1;
+    }
+    return 0;
+}
+
+int encode_changes(const uint8_t *buf, const uint8_t *need, int view_h, uint8_t *raw, uint8_t *out, size_t cap,
+                   int *entries)
+{
+    size_t len = 0;
+    *entries = 0;
+    if (find_pieces(buf, need, 1, 0, 0, 255, view_h - 1, raw) || put_pieces(0, view_h - 1, out, cap, &len, entries))
+        return -1;
+    return (int)len;
+}
+
+int encode_figs(const Frame *figs, const Placed *placed, const Frame *b, int view_h, const uint8_t *buf,
+                const uint16_t *owner, uint8_t *out, size_t cap, int *nfigs, int *redo)
+{
+    static uint8_t need[192 * 256];
+    size_t len = 0;
+    *nfigs = *redo = 0;
+    for (int k = 0; k < figs->n; k++) {
+        const Entry *e = &figs->e[k];
+        if (fig_hidden(e, b, view_h, owner))
+            continue;                    /* behind buildings: not drawn at all */
+        if (put_spr(e, placed, out, cap, &len))
+            return -1;
+        (*nfigs)++;
+        int any = 0;
+        for (int y = e->y0; y <= e->y1; y++)
+            for (int x = e->x0; x <= e->x1; x++) {
+                unsigned o = owner[y * 256 + x];
+                any |= need[y * 256 + x] = o && b->e[o - 1].ord > e->ord;
+            }
+        if (any && (find_pieces(buf, need, 0, e->x0, e->y0, e->x1, e->y1, NULL) ||
+                    put_pieces(e->y0, e->y1, out, cap, &len, redo)))
+            return -1;
+    }
+    return figs->full ? -1 : (int)len;
 }
 ZP_END_OF_FILE
 cat > "$D/spi.c" <<'ZP_END_OF_FILE'

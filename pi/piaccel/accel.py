@@ -56,7 +56,7 @@ class PiAccel:
         try:
             entries = self.work(h)
             data = city.encode(entries)
-            if mb.LIST + len(data) > mb.SIZE:
+            if mb.LIST + len(data) > mb.LIST_MAX:
                 raise ListFull(f"{len(data)} bytes")
             self.debug.write_sram(MAILBOX + mb.LIST, data)
             self.put(mb.LIST_LEN, len(data) & 255, len(data) >> 8)

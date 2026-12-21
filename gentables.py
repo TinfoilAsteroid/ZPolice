@@ -686,7 +686,7 @@ for n, (name, tod, sky, (s_map, s_rat, s_col, s_pal)) in enumerate(CITIES, 1):
         citymap.apply_palette(pal, city_palettes[n])
         assert not any(map(is_transparent, pal[:256]))
         print(f"{name}: {len(city_palettes[n])} colour families set by hand")
-    spritefile.apply_palette(pal, SPR_PAL)     # the figures' colours (entries 192-223)
+    spritefile.apply_palette(pal, SPR_PAL)     # the figures' colours (entries 192-247)
     city_final[n] = list(pal)          # (the levels' vision palettes start from it)
     hdr = b"ZPCY" + bytes((1, n)) + name.ljust(8).encode() + pal_pair(sky) + bytes(16)
     assert len(hdr) == 32

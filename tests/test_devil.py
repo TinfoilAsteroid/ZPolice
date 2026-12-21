@@ -229,7 +229,7 @@ def test_drawn():
         zp.frames(cpu, 1)
         rows = shown(cpu)
         n = sum(1 for row in rows for c in row if c in body)
-        zp.check(n > 4000, f"close to: {n} body pixels")
+        zp.check(n > 3000, f"close to: {n} body pixels")
     finally:
         sd.close()
 

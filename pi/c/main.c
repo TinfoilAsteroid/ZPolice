@@ -1,5 +1,5 @@
 /* ./piaccel [--read-hz 4000000] [--write-hz 11000000] [--hz N] [--bus 0] [--device 0] [--quiet] [--no-cull] [--fill]
- *           [--grey-roofs] [--z80-trig]
+ *           [--grey-roofs] [--z80-trig] [--turn-frames 100] [--list-room N]
  *     On the Pi: waits for Z-Police (a PI_ACCEL build) to start, marks itself present in the mailbox and does each
  *     frame's maths and occlusion: the list the Z80 draws has only the polygons that show and the figures not
  *     wholly hidden.  --read-hz, --write-hz: the SPI clock reading from the Next and writing to it (4 and 11 MHz
@@ -9,7 +9,9 @@
  *     draws the whole view itself and sends it in one pass (32K a frame: a fast link only); --grey-roofs (with
  *     --fill): the roofs grey, to show it's the Pi drawing; --z80-trig: the Z80's sines and cosines and whole
  *     world units (the picture the Z80's own, for the tests) rather than the Pi's own from the fractional heading
- *     and pitch.
+ *     and pitch; --turn-frames: comparing (the Next's PI FILL at A/B), the frames drawn each way before the other;
+ *     --quiet-frames: quiet, a line of the frame times every so many all the same;
+ *     --list-room (for the tests): the bytes the view's list may have, what's over sent as pixels.
  * ./piaccel --pipe
  *     For the tests: the transport over stdin / stdout (pipe.c), one poll for each "P" line read, its result
  *     written as "R result|frames|errors|ms|polygons|figures|redrawn"; log lines as "L <text>"; "Q" ends it. */
@@ -23,7 +25,7 @@
 
 #include "piaccel.h"
 
-static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips;
+static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips, no_delta, turn_frames, quiet_frames, list_room;
 
 static void log_line(const char *text)
 {
@@ -47,16 +49,23 @@ static void pause_us(long us)
 
 static int run_pipe(void)
 {
-    PiDebug d = {pipe_open(), 0, 0, 0, 0};
+    PiDebug d = {pipe_open(), 0, 0, 0, 0, 0, 0};
     PiAccel a;
     accel_init(&a, &d, log_line);
     a.fill = fill;
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
     a.true_roofs = true_roofs;
+    a.delta = !no_delta;
     a.own_trig = !z80_trig;
     a.strips = !no_strips;
     a.quiet = quiet;
+    if (turn_frames > 0)
+        a.turn_frames = turn_frames;
+    if (quiet_frames > 0)
+        a.quiet_frames = quiet_frames;
+    if (list_room > 0 && list_room < a.list_room)
+        a.list_room = list_room;
     char line[64];
     while (fgets(line, sizeof line, stdin)) {
         if (line[0] == 'Q')
@@ -64,8 +73,8 @@ static int run_pipe(void)
         if (line[0] != 'P')
             continue;
         PollResult r = accel_poll(&a);
-        printf("R %s|%lu|%lu|%.3f|%d|%d|%d\n", poll_name(r), a.frames, a.errors, a.last_ms, a.last_polys,
-               a.last_figs, a.last_redo);
+        printf("R %s|%lu|%lu|%.3f|%d|%d|%d|%lu\n", poll_name(r), a.frames, a.errors, a.last_ms, a.last_polys,
+               a.last_figs, a.last_redo, a.last_sent);
         fflush(stdout);
         if (r == P_LINK)
             return 1;
@@ -88,6 +97,12 @@ int main(int argc, char **argv)
             bus = atoi(argv[++k]);
         else if (!strcmp(argv[k], "--device") && k + 1 < argc)
             device = atoi(argv[++k]);
+        else if (!strcmp(argv[k], "--turn-frames") && k + 1 < argc)
+            turn_frames = atoi(argv[++k]);
+        else if (!strcmp(argv[k], "--quiet-frames") && k + 1 < argc)
+            quiet_frames = atoi(argv[++k]);
+        else if (!strcmp(argv[k], "--list-room") && k + 1 < argc)
+            list_room = atoi(argv[++k]);
         else if (!strcmp(argv[k], "--quiet"))
             quiet = 1;
         else if (!strcmp(argv[k], "--pipe"))
@@ -100,6 +115,8 @@ int main(int argc, char **argv)
             no_cull = 1;
         else if (!strcmp(argv[k], "--no-strips"))
             no_strips = 1;
+        else if (!strcmp(argv[k], "--no-delta"))
+            no_delta = 1;
         else if (!strcmp(argv[k], "--grey-roofs"))
             grey_roofs = 1;
         else if (!strcmp(argv[k], "--true-roofs"))
@@ -107,8 +124,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[k], "--z80-trig"))
             z80_trig = 1;
         else {
-            fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--no-strips] [--fill] [--grey-roofs] "
-                    "[--z80-trig] "
+            fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--no-strips] [--no-delta] [--fill] [--grey-roofs] "
+                    "[--true-roofs] [--z80-trig] [--turn-frames N] [--quiet-frames N] [--list-room N] "
                     "[--pipe]\n", argv[0]);
             return 2;
         }
@@ -119,7 +136,7 @@ int main(int argc, char **argv)
     Transport *t = spi_open(bus, device, (uint32_t)(read_hz > write_hz ? read_hz : write_hz));
     if (!t)
         return 1;
-    PiDebug d = {t, 0, 0, (uint32_t)read_hz, (uint32_t)write_hz};
+    PiDebug d = {t, 0, 0, 0, 0, (uint32_t)read_hz, (uint32_t)write_hz};
     /* The Next's side answers only once NextReg $A0 bit 1 is set (Z-Police's pi_init does it at start-up); until
      * then every byte comes back 0, so a version of 0 with no capabilities means "not on yet", not "no such core":
      * wait for it.  Capabilities, bit 7 to 0: hotkeys, CPU registers, BRAM, pause, SRAM, NextReg write, NextReg
@@ -152,9 +169,16 @@ int main(int argc, char **argv)
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
     a.true_roofs = true_roofs;
+    a.delta = !no_delta;
     a.own_trig = !z80_trig;
     a.strips = !no_strips;
     a.quiet = quiet;
+    if (turn_frames > 0)
+        a.turn_frames = turn_frames;
+    if (quiet_frames > 0)
+        a.quiet_frames = quiet_frames;
+    if (list_room > 0 && list_room < a.list_room)
+        a.list_room = list_room;
     PollResult last = P_LINK;
     for (;;) {
         PollResult r = accel_poll(&a);
@@ -167,13 +191,6 @@ int main(int argc, char **argv)
             fflush(stdout);
         }
         last = r;
-        if (r == P_DONE && a.frames % 50 == 0 && !a.quiet) {
-            printf("%lu frames; the last %.1f ms from the camera to the list: the buildings %.1f, sending the "
-                   "view %.1f, the figures and the list %.1f; %d polygons, %d figure cells and %d polygons for the "
-                   "Z80; the map read %lu times; %lu errors\n", a.frames, a.last_ms, a.t_maths, a.t_send,
-                   a.t_figs, a.last_polys, a.last_figs, a.last_redo, a.map_reads, a.errors);
-            fflush(stdout);
-        }
         if (r == P_IDLE)
             pause_us(500);
         else if (r == P_NO_GAME)

@@ -1,16 +1,16 @@
 """Z-Police figure graphics (humans and monsters): the format shared by the
 sprite editor (tools/sprite_editor.py) and gengraphics.py.
 
-The colours: sprites/palette.json, 32 colours, r g b 0..7 each, and each
+The colours: sprites/palette.json, 56 colours, r g b 0..7 each, and each
 one's colour in each vision mode (VISION_MODES: night vision green and
 monochrome, thermal):
 
     {"format": "Z-Police figure palette", "version": 1,
-     "colours": [[r, g, b], ...32],
-     "vision": {"NVG": [[r, g, b], ...32], "NVM": [...], "THM": [...]}}
+     "colours": [[r, g, b], ...56],
+     "vision": {"NVG": [[r, g, b], ...56], "NVM": [...], "THM": [...]}}
 
-Colour 0 is transparent (never drawn), so 31 are usable.  They are Layer 2
-palette entries SPR_PAL0 (192) .. SPR_PAL0+31, families 48-55, which no
+Colour 0 is transparent (never drawn), so 55 are usable.  They are Layer 2
+palette entries SPR_PAL0 (192) .. SPR_PAL0+55, families 48-61, which no
 building or fixed colour uses: gentables.py puts them in every city's palette
 (and every level's own), so the figures look the same everywhere; and the
 "vision" colours in the vision modes' palettes (tools/visionpal.py).  So a
@@ -61,9 +61,9 @@ PAL_FILE = os.path.join(SPRITE_DIR, "palette.json")
 PAL_FORMAT = "Z-Police figure palette"
 FORMAT = "Z-Police figure"
 VERSION = 1
-COLOURS = 32
+COLOURS = 56
 SPR_PAL0 = 192                          # Layer 2 palette entry of colour 0
-PIXEL_CHARS = ".123456789ABCDEFGHIJKLMNOPQRSTUV"
+PIXEL_CHARS = ".123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst"
 assert len(PIXEL_CHARS) == COLOURS
 MAX_W, MAX_H = 64, 64                   # a level of detail at most this big
 MAX_FRAMES, MAX_LODS = 16, 40         # (every size the game draws, by hand)
@@ -82,8 +82,12 @@ FIGURES = [
     ("ghoul", 13, [("walk_front", "walking towards the camera"),
                    ("walk_side", "walking, side on, facing left (mirrored for right)"),
                    ("walk_rear", "walking away from the camera")]),
-    ("ghost", 26, [("float", "floating, facing the camera (never mirrored)")]),
-    ("banshee", 26, [("float", "floating, facing the camera (never mirrored)")]),
+    ("ghost", 26, [("float", "floating, coming towards the camera (never mirrored)"),
+                   ("float_rear", "floating, going away from the camera (never mirrored)"),
+                   ("float_side", "floating, side on, facing left (mirrored for right)")]),
+    ("banshee", 26, [("float", "floating, coming towards the camera (never mirrored)"),
+                     ("float_rear", "floating, going away from the camera (never mirrored)"),
+                     ("float_side", "floating, side on, facing left (mirrored for right)")]),
     ("human", 26, [("wave", "waiting, the VTOL near: facing the camera, waving"),
                    ("run_front", "running (to the VTOL, or from a monster), towards the camera"),
                    ("run_side", "running, side on, facing left (mirrored for right)"),
@@ -141,7 +145,7 @@ def default_vision(pal):
 
 
 def load_vision(path=PAL_FILE):
-    """sprites/palette.json's vision colours -> {mode: 32 (r, g, b)}, or from
+    """sprites/palette.json's vision colours -> {mode: COLOURS (r, g, b)}, or from
     the colours' brightness if it has none.  ValueError if malformed."""
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
@@ -152,9 +156,9 @@ def load_vision(path=PAL_FILE):
         out = {m: [tuple(int(c) for c in col) for col in v[m]] for m in VISION_MODES}
     except (KeyError, TypeError, ValueError):
         raise ValueError(f"{path}: \"vision\" needs {', '.join(VISION_MODES)}, each [r, g, b] x {COLOURS}")
-    if any(len(t) != COLOURS for t in out.values()):
+    if any(not 32 <= len(t) <= COLOURS for t in out.values()):
         raise ValueError(f"{path}: each vision mode needs {COLOURS} colours")
-    return out
+    return {m: t + [(0, 0, 0)] * (COLOURS - len(t)) for m, t in out.items()}
 
 
 def shared_colours(figures):
@@ -170,16 +174,17 @@ def shared_colours(figures):
 
 
 def load_palette(path=PAL_FILE):
-    """sprites/palette.json -> 32 (r, g, b).  ValueError if malformed."""
+    """sprites/palette.json -> COLOURS (r, g, b) (an older, 32-colour one
+    padded with black).  ValueError if malformed."""
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
     if d.get("format") != PAL_FORMAT:
         raise ValueError(f"{path}: not a {PAL_FORMAT} file")
     cols = d.get("colours")
-    if not isinstance(cols, list) or len(cols) != COLOURS:
+    if not isinstance(cols, list) or not 32 <= len(cols) <= COLOURS:
         raise ValueError(f"{path}: needs {COLOURS} colours")
     try:
-        return [tuple(int(v) for v in c) for c in cols]
+        return [tuple(int(v) for v in c) for c in cols] + [(0, 0, 0)] * (COLOURS - len(cols))
     except (TypeError, ValueError):
         raise ValueError(f"{path}: each colour is [r, g, b]")
 
@@ -409,7 +414,7 @@ KEEP_FIGURES = ("human", "zombie", "fast_zombie")   # (the final boss's wave has
 HEADER = 16
 PAGE = 8192
 GFX_ADDR = 0xC000
-GFX_PAGES_MAX = 58                      # (pages 38 to 95: 86-95 shared with PAGE_L320_BG,
+GFX_PAGES_MAX = 96                      # (pages 98 to 193, a 2 MB Next: 184-193 shared with PAGE_L320_BG,
                                         #  read back at a level's start)
 GFX_MIN_H, GFX_MAX_H = 3, 32            # the sizes drawn, in rows.  The file
                                         # grows with the cube of GFX_MAX_H
@@ -447,6 +452,21 @@ def lod_bytes(lod):
 def lod_rect(lod):
     """A level's pixels as a rectangle (SPRITEHW.ZPG): every row whole."""
     return bytes(SPR_PAL0 + v if v else 0 for r in pixels(lod) for v in r)
+
+
+def width_bound(figures):
+    """W so that no figure drawn h rows high is over h * W // 16 + 1 pixels
+    wide (GFX_W16: the Pi accelerator's, which places figures but hasn't
+    their graphics)"""
+    worst = 0
+    for fig, a in ANIMS:
+        d = figures[fig]
+        zs = min_zs(d)[a]
+        for fi, fr in enumerate(d["anims"][a]["frames"]):
+            for h in range(GFX_MIN_H, GFX_MAX_H + 1):
+                w = lod_size(sized(fr["lods"], zs[fi], d["height"], h))[0]
+                worst = max(worst, -(-(w - 1) * 16 // h))
+    return worst
 
 
 def build(figures, rect=False):
@@ -556,10 +576,10 @@ def keep_pages(data):
 DEVIL = "devil"
 DEVIL_H = 597                           # world units: 10 building levels (46 m)
 DEVIL_W, DEVIL_SRC_H = 64, 128
-DEVIL_ANIMS = [("walk_front", "walking towards the camera (2 steps)"),
+DEVIL_ANIMS = [("walk_front", "walking towards the camera (planted, a leg up, planted, the other up)"),
                ("walk_side", "walking, side on, facing left (mirrored for right)"),
                ("walk_rear", "walking away from the camera")]
-DEVIL_FRAMES_EACH = 2
+DEVIL_FRAMES_EACH = 4
 DEVIL_FRAMES = DEVIL_FRAMES_EACH * len(DEVIL_ANIMS)
 DEVIL_EYE_COLOUR = 23                   # (cyan in the editor)
 DEVIL_EYE_ENTRY = 171                   # (a fixed slot: zpolice.asm DEVIL_EYE)

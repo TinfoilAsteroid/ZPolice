@@ -1079,7 +1079,7 @@ img_magic:  db "ZPIM", 1
 ; gfx_reload).
         ASSERT PAGE_L320_BG >= PAGE_GFX0
         ASSERT PAGE_L320_BG + L320_PAGES == PAGE_GFX0 + GFX_PAGES_MAX
-        ASSERT PAGE_L320_BG + L320_PAGES <= 96
+        ASSERT PAGE_L320_BG + L320_PAGES <= 224
 
 ; The screen as it is now, into the background copy
 l320_bg_save:

@@ -1,5 +1,5 @@
 """Z-Police figure editor: the humans' and monsters' graphics, sprites/*.json,
-and their 32 colours, sprites/palette.json (tools/spritefile.py has the
+and their 56 colours, sprites/palette.json (tools/spritefile.py has the
 format).
 
     python tools/sprite_editor.py [zombie|fast_zombie|ghoul|ghost|banshee|human|lich|devil]
@@ -24,7 +24,7 @@ at the game's size and twice it, playing the frames.
 Tools: Pencil, Fill (the area of the clicked colour, joined side to side),
 Line.  Colour 0 (top left) is transparent.  Edit colour... (or double-click
 a swatch) sets a colour's r, g, b (0..7 each): the same colours are in every
-city's palette (entries 192-223).
+city's palette (entries 192-247).
 
 Colours shown (the buttons on the right, or the View menu): normal, or a
 vision mode's (night vision green or monochrome, thermal), as the game shows
@@ -71,6 +71,9 @@ import spritefile as sf
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SWATCH = 22
 PREVIEW_MS = 200                        # a preview frame (4 game frames at 20 fps)
+FRAMES_SHOWN = 4                        # frames side by side in the editor, at most
+PANEL_GAP = 12                          # (pixels between them)
+PANEL_TOP = 16                          # (their labels above them)
 
 
 NAMES = sf.FIGURE_NAMES + [sf.DEVIL]   # (the devil: its own format, last)
@@ -120,6 +123,8 @@ class Editor:
         self.fig = None
         self.anim = None
         self.frame = 0
+        self.view0 = 0                          # the first frame shown
+        self.panels = []                        # (frame, x, w, h) of each shown
         self.size = 16                  # the size (rows) shown
         self.left, self.right = 1, 0    # colours of the two buttons
         self.tool = tk.StringVar(value="pencil")
@@ -256,7 +261,7 @@ class Editor:
         right = tk.Frame(r, padx=6, pady=6)
         right.pack(side=tk.LEFT, fill=tk.Y)
         tk.Label(right, text="Colours (0: transparent)").pack(anchor=tk.W)
-        self.pcanvas = tk.Canvas(right, width=8 * (SWATCH + 4), height=4 * (SWATCH + 4),
+        self.pcanvas = tk.Canvas(right, width=8 * (SWATCH + 4), height=7 * (SWATCH + 4),
                                  highlightthickness=0)
         self.pcanvas.pack(anchor=tk.W)
         self.pcanvas.bind("<Button-1>", lambda e: self.on_swatch(e, "left"))
@@ -474,33 +479,60 @@ class Editor:
         self.redraw()
 
     # -------------------------------------------------------------- drawing
+    def shown(self):
+        """The frames side by side: up to FRAMES_SHOWN, the selected among them."""
+        n = len(self.frames())
+        if self.frame < self.view0:
+            self.view0 = self.frame
+        elif self.frame >= self.view0 + FRAMES_SHOWN:
+            self.view0 = self.frame - FRAMES_SHOWN + 1
+        self.view0 = max(0, min(self.view0, n - FRAMES_SHOWN))
+        return list(range(self.view0, min(n, self.view0 + FRAMES_SHOWN)))
+
     def redraw(self):
         c = self.canvas
         c.delete("all")
+        self.panels = []
         if not self.frames() or not self.lods():
             return
-        lod = self.cur_lod()
-        px = self.view_px()
-        h, w = len(px), len(px[0])
         z = self.zoom
         cols = self.cols()
-        onion = None
-        if self.onion.get() and self.frame > 0:
-            prev = self.view_px(fi=self.frame - 1)
-            if (len(prev), len(prev[0])) == (h, w):
-                onion = prev
-        for y in range(h):
-            for x in range(w):
-                v = px[y][x]
-                if v:
-                    fill = hex_rgb(cols[v])
-                elif onion and onion[y][x]:
-                    fill = hex_rgb(blend(cols[onion[y][x]]))
-                else:
-                    fill = "#505050" if (x + y) % 2 else "#585858"
-                c.create_rectangle(x * z, y * z, (x + 1) * z, (y + 1) * z, fill=fill,
-                                   outline="#303030" if self.grid.get() and z >= 8 else "")
-        c.create_line(w * z / 2, h * z, w * z / 2, h * z + 8, fill="yellow")   # the feet
+        grid = "#303030" if self.grid.get() and z >= 8 else ""
+        x0, hmax = 0, 0
+        for fi in self.shown():
+            if not self.lods(fi):
+                continue
+            px = self.view_px(fi=fi)
+            h, w = len(px), len(px[0])
+            onion = None
+            if self.onion.get() and fi > 0:
+                prev = self.view_px(fi=fi - 1)
+                if (len(prev), len(prev[0])) == (h, w):
+                    onion = prev
+            y0 = PANEL_TOP
+            for y in range(h):
+                for x in range(w):
+                    v = px[y][x]
+                    if v:
+                        fill = hex_rgb(cols[v])
+                    elif onion and onion[y][x]:
+                        fill = hex_rgb(blend(cols[onion[y][x]]))
+                    else:
+                        fill = "#505050" if (x + y) % 2 else "#585858"
+                    c.create_rectangle(x0 + x * z, y0 + y * z, x0 + (x + 1) * z, y0 + (y + 1) * z,
+                                       fill=fill, outline=grid)
+            sel = fi == self.frame
+            c.create_rectangle(x0 - 2, y0 - 2, x0 + w * z + 1, y0 + h * z + 1,
+                               outline="yellow" if sel else "#404040", width=2)
+            drawn = self.drawn(self.size, fi) is not None or is_devil(self.fig)
+            c.create_text(x0, 1, anchor=tk.NW, fill="yellow" if sel else "#c0c0c0",
+                          text=f"frame {fi + 1}" + ("" if drawn else " (generated)"))
+            c.create_line(x0 + w * z / 2, y0 + h * z, x0 + w * z / 2, y0 + h * z + 8, fill="yellow")
+            self.panels.append((fi, x0, w, h))
+            x0 += w * z + PANEL_GAP
+            hmax = max(hmax, h)
+        lod = self.cur_lod()
+        h, w = len(self.view_px()), len(self.view_px()[0])
         if lod is not None:
             how = "drawn by hand"
         else:
@@ -509,9 +541,13 @@ class Editor:
         if is_devil(self.fig):
             how = (f"the game scales it to its size.  Colour {sf.DEVIL_EYE_COLOUR}: its eyes "
                    "(they glow black to blue in the game)")
-        c.create_text(4, h * z + 10, anchor=tk.NW, fill="#c0c0c0",
-                      text=f"{w}x{h}, {self.distance(h)}: {how}.\n"
-                           "The bottom centre (yellow) stands on the figure's feet.")
+        n = len(self.frames())
+        more = f"  Frames {self.view0 + 1}-{self.view0 + len(self.panels)} of {n}." if n > FRAMES_SHOWN else ""
+        ty = PANEL_TOP + hmax * z + 10
+        c.create_text(4, ty, anchor=tk.NW, fill="#c0c0c0",
+                      text=f"Frame {self.frame + 1} (yellow), {w}x{h}, {self.distance(h)}: {how}.{more}\n"
+                           "Click any frame to edit it.  The bottom centre (yellow) stands on the figure's feet.")
+        c.config(width=max(600, x0), height=max(600, ty + 40))
         self.draw_palette()
         self.draw_preview()
 
@@ -590,10 +626,13 @@ class Editor:
             self.redraw()
 
     def cell(self, ev):
-        px = self.view_px()
-        w, h = len(px[0]), len(px)
-        x, y = int(self.canvas.canvasx(ev.x) // self.zoom), int(self.canvas.canvasy(ev.y) // self.zoom)
-        return (x, y) if 0 <= x < w and 0 <= y < h else None
+        """-> (frame, (x, y)) under the mouse, or (None, None)."""
+        cx, cy = self.canvas.canvasx(ev.x), self.canvas.canvasy(ev.y) - PANEL_TOP
+        for fi, x0, w, h in self.panels:
+            x, y = int((cx - x0) // self.zoom), int(cy // self.zoom)
+            if 0 <= x < w and 0 <= y < h and cx >= x0:
+                return fi, (x, y)
+        return None, None
 
     def on_mouse(self, ev):
         if not self.frames() or not self.lods():
@@ -601,7 +640,11 @@ class Editor:
         t = ev.type.name                # (str() of it is the number on Python 3.11 on)
         btn_right = ev.num == 3 or (ev.state & 0x400)
         colour = self.right if btn_right else self.left
-        at = self.cell(ev)
+        fi, at = self.cell(ev)
+        if t == "ButtonPress" and fi is not None and fi != self.frame:
+            self.select_frame(fi)                       # (that frame to edit)
+        elif fi != self.frame:
+            at = None                                   # (a stroke stays in its frame)
         if t == "ButtonPress" and (ev.state & 0x4):     # Ctrl: pick up
             if at:
                 v = self.view_px()[at[1]][at[0]]

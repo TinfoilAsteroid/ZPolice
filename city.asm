@@ -1612,6 +1612,9 @@ outline_poly:
 ;   Pages Layer 2 sections into slot 0 as the line crosses them.
 ;==============================================================================
 draw_line:
+    IFDEF PI_ACCEL
+        call pi_box                     ; (over the Pi's view: noted for it)
+    ENDIF
         ld a,(line_col)
         ld c,a
         ld a,e
