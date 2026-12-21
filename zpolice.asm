@@ -2554,6 +2554,48 @@ vtol_on_floor:
 ; find every cell it overlaps (to within a tile corner nicking a long side).
 ; HL = vg_max = the highest ground under them; Z if all road (0).
 vtol_ground:
+        ld a,(vg_ok)                    ; the same place, heading and map as
+        or a                            ; last time: the same answer
+        jr z,.new
+        ld hl,(cam_x+1)
+        ld de,(vg_kx)
+        or a
+        sbc hl,de
+        jr nz,.new
+        ld hl,(cam_z+1)
+        ld de,(vg_kz)
+        sbc hl,de
+        jr nz,.new
+        ld a,(yaw)
+        ld hl,vg_kyaw
+        cp (hl)
+        jr nz,.new
+        ld a,(map_ver)
+        inc hl
+        cp (hl)
+        jr nz,.new
+        ld hl,(vg_max)
+        ld a,h
+        or l
+        ret
+.new:   ld hl,(cam_x+1)                 ; (the key for next time)
+        ld (vg_kx),hl
+        ld hl,(cam_z+1)
+        ld (vg_kz),hl
+        ld a,(map_ver)
+        ld (vg_kmap),a
+        ld a,1
+        ld (vg_ok),a
+        ld a,(yaw)                      ; the offsets: only when the heading
+        ld hl,vg_kyaw                   ; has changed
+        cp (hl)
+        ld (hl),a
+        jr nz,.off
+        ld a,(vg_offs)
+        or a
+        jr nz,.pts
+.off:   ld a,1
+        ld (vg_offs),a
         ld a,(yaw)                      ; forward (sin, cos), right (cos, -sin)
         call get_sin
         ld (vg_sin),hl
@@ -2578,7 +2620,7 @@ vtol_ground:
         call fmul
         call neg_hl
         ld (vg_rz),hl                   ; side offset z = -HW sin
-        ld hl,0
+.pts:   ld hl,0
         ld (vg_max),hl
         ld hl,(vg_fx)                   ; nose: the front corners
         ld de,(vg_fz)
@@ -2641,6 +2683,19 @@ vtol_ground:
         ret c                           ; lower than the highest so far
         add hl,de
         ld (vg_max),hl
+        ret
+
+; A particle just started by a loop counting B down from NPART (NPART - B
+; its index): part_n at least past it.  Keeps everything but A, F.
+part_mark:
+        ld a,NPART+1
+        sub b
+        push hl
+        ld hl,part_n
+        cp (hl)
+        jr c,.k
+        ld (hl),a
+.k:     pop hl
         ret
 
 ; A = map byte -> HL = height in world units (levels 0-15, PAD_CODE = the
@@ -2966,6 +3021,13 @@ vg_fz:      dw 0
 vg_rx:      dw 0                        ; side offset (x, z),
 vg_rz:      dw 0
 vg_max:     dw 0                        ; and the highest ground found
+vg_kx:      dw 0                        ; the key it was found for: cam_x+1,
+vg_kz:      dw 0                        ;   cam_z+1,
+vg_kyaw:    db 0                        ;   yaw (the offsets' too),
+vg_kmap:    db 0                        ;   map_ver
+vg_ok:      db 0                        ; 1: the key is set
+vg_offs:    db 0                        ; 1: the offsets are set (for vg_kyaw)
+        ASSERT vg_kmap == vg_kyaw+1
 
 ; The start of a game: copied over cam_x .. wflash_t by newGame
 start_state:
@@ -2989,6 +3051,9 @@ laser_rec:  ds BREC                     ; laser beam, drawn like a round
                                         ; (state 3); must follow bullets
 particles:  ds NPART*PREC               ; zombie burst particles (must follow
                                         ; laser_rec: newGame clears them all)
+part_n:     db 0                        ; the particles to look at: none alive
+                                        ; past the first part_n (part_mark,
+                                        ; part_update; too many is harmless)
 
 ; --- view, set up each frame by setup_frame ---
 horizon:    db VIEW_CY

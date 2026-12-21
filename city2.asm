@@ -543,8 +543,11 @@ rk_back:
 ; PART_NEAR3
 ;==============================================================================
 draw_particles:
+        ld a,(part_n)                   ; (none alive past them)
+        or a
+        ret z
+        ld b,a
         ld ix,particles
-        ld b,NPART
 .lp:    push bc
         ld a,(ix+0)
         or a

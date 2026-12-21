@@ -844,6 +844,22 @@ class Cpu:
                     break
             r[6] = (r[6] & (FS | FZ | FC)) | (FPV if bc else 0)
             return
+        if x == 2 and y >= 4 and z == 1:   # CPI CPD CPIR CPDR
+            while True:
+                hl = self.hl
+                bc = (r[0] << 8) | r[1]
+                v = self.rd(hl)
+                d = (r[7] - v) & 0xFF
+                hl = (hl + (1 if y in (4, 6) else -1)) & 0xFFFF
+                bc = (bc - 1) & 0xFFFF
+                r[4], r[5], r[0], r[1] = hl >> 8, hl & 0xFF, bc >> 8, bc & 0xFF
+                again = y >= 6 and bc != 0 and d != 0
+                self.t += 21 if again else 16
+                if not again:
+                    break
+            h = FH if (r[7] & 0xF) < (v & 0xF) else 0
+            r[6] = (r[6] & FC) | FN | (d & FS) | (FZ if d == 0 else 0) | h | (FPV if bc else 0)
+            return
         raise Halt(f"unimplemented ED {op:02X} at {self.pc - 2:04X}")
 
     def exec_main(self, op, idx):

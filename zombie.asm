@@ -455,6 +455,7 @@ zombie_update:
 ; whole).  Taking a mark off may take another monster's off the same cell,
 ; so then every active record's mark is set again.  (Nothing reads the
 ; marks between zombie_update and here: the specials mask CELL_CODE.)
+; zcx, for zombie_cell, follows each record's marked x (+19).
 zflags:
         xor a
         ld (zf_off),a
@@ -474,17 +475,20 @@ zflags:
 .gone:  cp GRID
         jr nc,.nx                       ; none marked
         call zf_off1
-        ld (ix+19),$FF
+        ld a,$FF
+        ld (ix+19),a
+        call zf_cx
         jr .nx
 .moved: ld a,(ix+19)
         cp GRID
         call c,zf_off1                  ; off the old cell, if any
         call zmap_ptr                   ; on the new one
         set CELL_ZOMBIE_B,(hl)
-        ld a,(ix+1)
-        ld (ix+19),a
         ld a,(ix+3)
         ld (ix+20),a
+        ld a,(ix+1)
+        ld (ix+19),a
+        call zf_cx
 .nx:    ld de,ZREC
         add ix,de
         djnz .chk
@@ -500,6 +504,16 @@ zflags:
 .sn:    ld de,ZREC
         add ix,de
         djnz .set
+        ret
+
+; zcx for record IX (NMON - B) = A, its marked x.  Keeps B.
+zf_cx:
+        ld e,a
+        ld a,NMON
+        sub b
+        ld hl,zcx
+        add hl,a
+        ld (hl),e
         ret
 
 ; The mark off record IX's marked cell (+19, +20)
@@ -1380,24 +1394,35 @@ zombie_cell:
         add hl,hl                       ; H = row (GRID = 64)
         ld a,h
         ld (zc_z),a
-        push ix
-        ld ix,zombies+(NMON-1)*ZREC
-        ld b,NMON
+        push ix                         ; the records whose marked x (zcx,
+        ld hl,zcx+NMON-1                ; zflags) is the cell's, highest index
+        ld bc,NMON                      ; first: each checked where it stands
 .lp:    ld a,(zc_x)
+        cpdr
+        jr nz,.done                     ; no more
+        push hl
+        push bc
+        ld a,l                          ; its index: HL went one past it
+        sub low zcx - 1
+        ld d,a
+        ld e,ZREC
+        mul d,e
+        ld ix,zombies
+        add ix,de
+        ld a,(zc_x)
         cp (ix+1)
         jr nz,.nx
         ld a,(zc_z)
         cp (ix+3)
-        jr nz,.nx
-        push bc
-        call zombie_draw                ; (skips a zombie no longer active)
-        pop bc
-.nx:    ld de,-ZREC
-        add ix,de
-        djnz .lp
-        pop ix
+        call z,zombie_draw              ; (skips a zombie no longer active)
+.nx:    pop bc
+        pop hl
+        ld a,b
+        or c
+        jr nz,.lp
+.done:  pop ix
         ret
-        ASSERT GRID == 64
+        ASSERT GRID == 64 && NMON*ZREC < 65536
 
 ; Project and draw zombie IX (or a special monster)
 zombie_draw:
@@ -1726,6 +1751,10 @@ zcell:      db 0, 0                     ; zmove: the cell before a step
 zstep:      db 0
 zlook:      dw 0
 zbias_t:    db 128                      ; junction bias towards the pad (/256)
+        ALIGN 64
+zcx:        ds NMON, $FF                ; each record's marked x (+19: $FF none),
+                                        ; kept by zflags for zombie_cell
+        ASSERT high zcx == high (zcx+NMON-1)
 zst_tab:    ds 2*4                      ; zst_set: each walker type's step
 zst_v:      db 0                        ;   (zspeed)
 zf_off:     db 0                        ; zflags: 1 if a mark was taken off

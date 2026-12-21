@@ -10,6 +10,12 @@ redoes each frame.
     drawn with (g_last), the one shown the frame's own (g_spd ...).
   * F14, zst_set (zombie.asm): each walking type's step worked out once a
     frame, as fs_mul would for it.
+  * F15, zombie_cell finds a cell's monsters in zcx (each record's marked
+    x, kept by zflags): zcx always the records' +19; two in one cell both
+    drawn.
+  * F16: vtol_ground's answer kept for the same place, heading and map:
+    the same as worked out afresh; part_n never below the last particle
+    alive.
 """
 import zptest as zp
 from zptest import sym
@@ -134,6 +140,109 @@ def test_steps():
             want = x * fs >> 8
             zp.check(abs(tab[t] - want) <= 1, f"type {t}: step {tab[t]}, not {want} (fs {fs:04X})")
         zp.note(f"zspeed {v}, fs {fs / 256:.2f}: {tab}")
+    finally:
+        sd.close()
+
+
+def call(cpu, name):
+    pc0, sp0 = cpu.pc, cpu.sp
+    cpu.push(pc0)
+    cpu.pc = sym[name]
+    zp.run_until(cpu, lambda: cpu.pc == pc0 and cpu.sp == sp0, f"{name} to return", limit=5_000_000)
+
+
+def test_cells():
+    sd, cpu = game(3)
+    try:
+        for n in range(6):
+            zp.frames(cpu, 10)
+            zcx = [cpu.rd(sym["zcx"] + i) for i in range(NMON)]
+            marks = [cpu.rd(rec(i) + 19) for i in range(NMON)]
+            zp.check(zcx == marks, f"after {10 * (n + 1)} frames: zcx not the marks")
+        drawn = []
+        for _ in range(40):             # a zombie drawn: another put on it
+            for i in range(NMON):
+                cpu.wr(rec(i) + 31, 0)
+            zp.frames(cpu, 1)
+            drawn = [i for i in range(sym["NZOMB"]) if cpu.rd(rec(i) + 31) & 1 and cpu.rd(rec(i) + 10) & 1]
+            if drawn:
+                break
+            cpu.wr(sym["yaw"], (cpu.rd(sym["yaw"]) + 16) & 255)
+        zp.check(drawn, "no zombie drawn")
+        a = drawn[0]
+        others = [i for i in range(sym["NZOMB"]) if i != a and cpu.rd(rec(i) + 10) & 1]
+        b = others[0]
+        for o in (0, 1, 2, 3, 4, 6, 7, 16):
+            cpu.wr(rec(b) + o, cpu.rd(rec(a) + o))
+        zp.frames(cpu, 1)               # (zflags: b's cell marked, zcx)
+        for i in range(NMON):
+            cpu.wr(rec(i) + 31, 0)
+        zp.frames(cpu, 1)
+        zp.check(cpu.rd(rec(a) + 31) & 1 and cpu.rd(rec(b) + 31) & 1,
+                 f"two in one cell: drawn {cpu.rd(rec(a) + 31) & 1}, {cpu.rd(rec(b) + 31) & 1}")
+        zp.note(f"zombies {a} and {b} in cell ({cpu.rd(rec(a) + 1)}, {cpu.rd(rec(a) + 3)})")
+    finally:
+        sd.close()
+
+
+def test_ground_kept():
+    sd, cpu = game(3)
+    try:
+        def ground(fresh):
+            if fresh:
+                cpu.wr(sym["vg_ok"], 0)
+                cpu.wr(sym["vg_offs"], 0)
+            call(cpu, "vtol_ground")
+            return cpu.r[4] << 8 | cpu.r[5]
+        import random
+        rnd = random.Random(5)
+        for k in range(40):
+            x, z = rnd.randrange(4, 60) * 256 + rnd.randrange(256), rnd.randrange(4, 60) * 256 + rnd.randrange(256)
+            zp.set_camera(cpu, x << 8, z << 8, 300, rnd.randrange(256))
+            a = ground(True)
+            b = ground(False)
+            zp.check(a == b, f"({x}, {z}): kept {b}, afresh {a}")
+            if k % 8 == 0:              # the map changed under it: found again
+                cx, cz = x >> 8, z >> 8
+                cm = sym["city_map"] + cz * GRID + cx
+                old = cpu.rd(cm)
+                cpu.wr(cm, (old & ~sym["CELL_CODE"]) | 15)
+                cpu.wr(sym["map_ver"], (cpu.rd(sym["map_ver"]) + 1) & 255)
+                c, d = ground(False), ground(True)
+                zp.check(c == d, f"({x}, {z}), the map changed: kept {c}, afresh {d}")
+                cpu.wr(cm, old)
+                cpu.wr(sym["map_ver"], (cpu.rd(sym["map_ver"]) + 1) & 255)
+    finally:
+        sd.close()
+
+
+def test_particles_counted():
+    """Bursts sprayed (part_spray, the weapons page) between frames: part_n
+    always past the last particle alive, and back to 0 when they're gone"""
+    sd, cpu = game(3)
+    try:
+        most = 0
+        for n in range(70):
+            if n % 9 == 0 and n < 45:
+                for name in ("ps_x", "ps_z"):
+                    cpu.wr16(sym[name], cpu.rd16(sym["cam_" + name[3]] + 1))
+                cpu.wr16(sym["ps_y"], 200)
+                cpu.wr16(sym["ps_col"], sym["HUD_COL"] | (20 + n % 13) << 8)
+                cpu.wr(sym["ps_fire"], 0)
+                mmu6 = cpu.mmu[6]
+                cpu.set_nextreg(0x56, sym["PAGE_WEAPONS"])
+                cpu.r[1] = 12                   # C: 12 particles
+                call(cpu, "part_spray")
+                cpu.set_nextreg(0x56, mmu6)
+            zp.frames(cpu, 1)
+            alive = [k for k in range(sym["NPART"]) if cpu.rd(sym["particles"] + k * sym["PREC"])]
+            pn = cpu.rd(sym["part_n"])
+            top = max(alive, default=-1)
+            zp.check(pn > top, f"frame {n}: part_n {pn}, a particle alive at {top}")
+            most = max(most, len(alive))
+        zp.check(most > 12, f"at most {most} particles alive")
+        zp.check(cpu.rd(sym["part_n"]) == 0, f"all gone, part_n {cpu.rd(sym['part_n'])}")
+        zp.note(f"at most {most} particles alive")
     finally:
         sd.close()
 

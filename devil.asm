@@ -1127,6 +1127,7 @@ dv_spray_go:
 .lp:    ld a,(iy+0)
         or a
         jr nz,.nx                       ; in use
+        call part_mark                  ; (zpolice.asm: part_n past it)
         push bc
         call zrand
         ld (iy+1),l                     ; x: in the cell

@@ -939,7 +939,10 @@ vision green at 25, night vision monochrome at 65, thermal at 85.
   (`vtol_ground`). Six points are tested: the four corners and the middles
   of the long sides (half length `VTOL_HL` 64 units, half width `VTOL_HW`
   19). The rectangle is smaller than a tile, so these find every cell it
-  overlaps, except for a tile corner just nicking a long side.
+  overlaps, except for a tile corner just nicking a long side. The four
+  offsets are worked out again only when the heading changes, and the
+  answer is kept for the same place, heading and map (`map_ver`): it's
+  asked for about three times a frame.
 * **Collision:** if any of those points is over a roof less than `COLL_H`
   (12 units, 0.94 m) below the camera, the VTOL stops, the border flashes
   red, and the position and heading go back to the last frame's. The
@@ -1265,7 +1268,10 @@ A zombie that is killed, by gun, laser, rocket or missile, sprays
   a missile burst and 4 zombie bursts at once; a burst uses whatever is
   free. Each particle holds its own colour at age 1 (+10) and its life in
   frames (+11), so zombie and rocket bursts share the pool, `part_spray`,
-  `part_update` and `draw_particles`. `part_update` (in
+  `part_update` and `draw_particles`. None alive is past the first `part_n`
+  records: the spawners raise it (`part_mark`), `part_update` lowers it to
+  just past the last one alive, and it, `draw_particles` and `pi_pack` look
+  no further. `part_update` (in
   `update_weapons`, before firing) ages and moves them. `draw_particles` (in
   the city page, after the tracers) draws each over the city, by its depth:
   a pixel far off, 2×2 nearer than `PART_NEAR2` (35 m), 3×3 nearer than
@@ -3356,8 +3362,10 @@ so buildings in front of them hide them correctly.
 * **Drawing in painter's order:** `draw_cell` jumps to `zombie_cell` for
   every empty cell it visits, but only when bit 7 (`CELL_ZOMBIE`) of the
   cell's `city_map` byte says zombies are there. Then the zombie records are
-  searched for that cell (highest index first). So an empty street costs
-  one bit test on the map byte `draw_cell` has already read.
+  searched for that cell (highest index first): `zcx`, each record's marked
+  x kept by `zflags`, is scanned with `CPDR`, and each hit checked where it
+  stands. So an empty street costs one bit test on the map byte
+  `draw_cell` has already read, and a marked one about 1,200 T, not 4,300.
   * `zflags`, once a frame at the end of `spec_update` (after the zombies
     and the specials have moved), keeps the marks. Each record is checked
     against the cell it last marked (+19, +20): one gone takes its mark off,

@@ -852,14 +852,14 @@ lock_off:
 ; Every monster's drawn mark (+31): bit 0 cleared, what it was in bit 1 for
 ; the guns, which fire after this (aim_assist)
 lk_clear:
-        ld iy,zombies+31
+        ld hl,zombies+31
         ld b,NMON
         ld de,ZREC
-.lp:    ld a,(iy+0)
+.lp:    ld a,(hl)
         add a,a
         and 2
-        ld (iy+0),a
-        add iy,de
+        ld (hl),a
+        add hl,de
         djnz .lp
         ret
 
@@ -2444,6 +2444,7 @@ part_spray:
 .lp:    ld a,(iy+0)
         or a
         jr nz,.nx                       ; in use
+        call part_mark                  ; (zpolice.asm: part_n past it)
         ld (iy+0),1                     ; age 1: brightest
         ld hl,(ps_x)
         ld (iy+1),l
@@ -2507,8 +2508,15 @@ part_spray:
 ; Age every particle; past its life (+11) it is freed.  Move the rest by
 ; their velocity, with gravity, stopping on the ground.
 part_update:
+        ld a,(part_n)                   ; (none alive past them)
+        or a
+        ret z
+        ld b,a
+        inc a
+        ld (pu_top),a
+        xor a
+        ld (pu_last),a
         ld ix,particles
-        ld b,NPART
 .lp:    ld a,(ix+0)
         or a
         jr z,.nx
@@ -2548,10 +2556,17 @@ part_update:
         ld (ix+8),a
 .y:     ld (ix+3),l
         ld (ix+4),h
+        ld a,(pu_top)                   ; alive: the last so far
+        sub b
+        ld (pu_last),a
 .nx:    ld de,PREC
         add ix,de
         djnz .lp
+        ld a,(pu_last)                  ; part_n: just past the last alive
+        ld (part_n),a
         ret
+pu_top:     db 0                        ; part_update: part_n + 1,
+pu_last:    db 0                        ;   past the last alive so far
 
 ;------------------------------------------------------------------------------
 ; Move round IX one frame along its path, stopping at the first thing it hits

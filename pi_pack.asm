@@ -153,7 +153,10 @@ pi_pack:
         xor a
         ld (pp_n),a
         ld hl,particles
-        ld b,NPART
+        ld a,(part_n)                   ; (none alive past them)
+        or a
+        jr z,.pend
+        ld b,a
 .part:  ld a,(hl)
         or a
         jr z,.pn
@@ -179,7 +182,7 @@ pi_pack:
 .pn:    ld a,PREC
         add hl,a
         djnz .part
-        ld a,(pp_n)
+.pend:  ld a,(pp_n)
         ld (PI_MB+PIMB_FIGS+PIF_NPART),a
 
         ; the rounds and the laser beam

@@ -4,6 +4,18 @@ Completed items moved from TODO.md, under the same headings.
 
 ## Pi accelerator (2026-11-25)
 
+- (Done 2026-12-21, part B's F15 and F16: about 34,600 T (1.2 ms) less a frame
+  in test_render's views (31-39K T each), each pixel the same:
+  - **F15:** `zombie_cell` scans `zcx` (each record's marked x, kept by
+    `zflags`) with `CPDR`, highest index first, checking each hit where it
+    stands: about 1,200 T a marked cell, not 4,300. nexsim has CPI, CPD,
+    CPIR and CPDR now.
+  - **F16:** `vtol_ground` works its offsets out again only when the heading
+    changes, and keeps its answer for the same place, heading and map
+    (`map_ver`); `lk_clear` steps with HL, not IY; the particles are looked
+    at only up to `part_n` (raised by the spawners, `part_mark`; lowered by
+    `part_update`), in `part_update`, `draw_particles` and `pi_pack`.
+  - Their checks in tests/test_part_b.py.)
 - (Done 2026-12-21, the rest of F7: the gap of unchanged pixels sent with a row's
   changes, rather than another transfer, worked out by the Pi at the start from
   what a transfer and a byte take (was a fixed 24 bytes); `--gap N` sets it.

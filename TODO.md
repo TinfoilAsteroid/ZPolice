@@ -485,7 +485,7 @@ These are small, safe changes. They matter most with the Pi, where the Next's
 own frame is short: % below is of the Pi-draws frame (~490K T), then of the
 frame without the Pi (~1.7M T).
 
-F10, F11 and F14 are done (2026-12-21, DONE.md). One catch: they and
+F10, F11, F14, F15 and F16 are done (2026-12-21, DONE.md). One catch: they and
 `part_update` run while the Pi is working. In a
 frame where the Next is waiting for the Pi they save nothing that shows; the
 wait just gets longer. They count in the Pi's-maths mode, without the Pi, and
@@ -505,17 +505,6 @@ come after the wait, so they always count.
   patched in by `setup_frame`, no `PUSH AF` (one path for each sign), and 1.0
   / 0 patched to a straight copy / zero. Round as now (towards zero).
   *Gain:* 40-70 T a call: 11-26K T (3% / 1.3%).
-- [ ] **F15. Find a cell's monsters without walking all the records**
-  (`zombie_cell`: 48 records, ~4,300 T a cell, 9-21K T a frame). Copy the
-  active ones' cell x into a page-aligned array in the zflags pass and search
-  it with `CPIR`, checking z on a hit; or chain them by cell. Keep the order,
-  highest index first (`CPDR`). *Gain:* ~7-15K T (2-3% / 0.7%).
-- [ ] **F16. Odds and ends,** ~10-15K T together (2-3% / 0.7%):
-  - `vtol_ground`: ~3,000 T, three or so times a frame: its four offsets only
-    when the heading changes; the answer kept for the same place and heading.
-  - `lk_clear` (3.7K T) and `part_update` (13.6K T for 60 records, mostly
-    stepping with `IX`): stop at the last one alive; `INC L` through
-    page-aligned records.
 
 ### C. The Z80's own city drawing (no Pi, and the fallback)
 
@@ -588,7 +577,7 @@ with the Pi drawing, 26.2 with its maths; after F5 and F7: 10.0 and 17.0.
 ### Suggested order
 
 1. If windows (F25) are wanted, F8 with them.
-2. F15, F16; F12 and F13 for the frames without a Pi.
+2. F12 and F13 for the frames without a Pi.
 3. Without the Pi: F17, F18, F19, then F20-F24 as wanted.
 4. F8 and F9 only if the numbers still call for them.
 
