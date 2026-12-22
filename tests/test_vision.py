@@ -59,6 +59,58 @@ def test_loaded():
         sd.close()
 
 
+def test_why_not_loaded():
+    """No vision palettes, and why, for the log (vis_why, vis_code): 1 the file couldn't be opened (the error), 2 it
+    was the wrong size (the bytes read), 3 its header was wrong; whole, vis_ok 1 and the size read.  N does nothing
+    without them, whatever's owned"""
+    whole = None
+    for case in ("whole", "missing", "short", "header"):
+        sd = zp.SD()
+        try:
+            p = sd.path("LEVEL01.ZPV")
+            data = open(p, "rb").read()
+            whole = len(data)
+            if case == "missing":
+                os.remove(p)
+            elif case == "short":
+                open(p, "wb").write(data[:1000])
+            elif case == "header":
+                open(p, "wb").write(b"XXXX" + data[4:])
+            cpu = zp.machine(sd)
+            zp.start_game(cpu)
+            cpu.wr(sym["vision_owned"], VIS_ALL)
+            got = (cpu.rd(sym["vis_ok"]), cpu.rd(sym["vis_why"]), cpu.rd16(sym["vis_code"]))
+            want = {"whole": (1, 0, whole), "short": (0, 2, 1000), "header": (0, 3, whole)}.get(case)
+            if case == "missing":
+                zp.check(got[:2] == (0, 1) and got[2] != 0, f"{case}: (vis_ok, why, code) {got}")
+            else:
+                zp.check(got == want, f"{case}: (vis_ok, why, code) {got}, not {want}")
+            press_n(cpu)
+            zp.check(cpu.rd(sym["vision_mode"]) == (1 if case == "whole" else 0), f"{case}: N gave mode "
+                     f"{cpu.rd(sym['vision_mode'])}")
+        finally:
+            sd.close()
+
+
+def test_short_reads():
+    """A real Next's F_READ may return fewer bytes than asked for before the end (a LEVELnn.ZPV read gave 596 of
+    2,057): fh_read reads on until it has them all.  With every read stopping at a 300-byte boundary the game
+    still starts with its figures' graphics, the city and the level, and the vision palettes (N works)"""
+    sd = zp.SD()
+    try:
+        cpu = zp.machine(sd)
+        cpu.esx_read_max = 300
+        zp.start_game(cpu)
+        cpu.wr(sym["vision_owned"], VIS_ALL)
+        got = (cpu.rd(sym["vis_ok"]), cpu.rd(sym["vis_why"]), cpu.rd16(sym["vis_code"]), cpu.rd(sym["gfx_ok"]))
+        zp.check(got == (1, 0, 2056, 1), f"(vis_ok, why, code, gfx_ok) {got}, not (1, 0, 2056, 1)")
+        press_n(cpu)
+        zp.check(cpu.rd(sym["vision_mode"]) == 1, "N: not night vision")
+        zp.check(shown(cpu) == zpv(sd, 1), "night vision's palette isn't the level's")
+    finally:
+        sd.close()
+
+
 def test_cycle_all():
     sd, cpu = game(VIS_ALL)
     try:

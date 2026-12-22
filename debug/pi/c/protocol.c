@@ -172,4 +172,5 @@ void header_read(Header *h, const uint8_t *r)
     h->cos_p = s16(w16(r + MB_TRIG + 6));
     for (int k = 0; k < 32; k++)
         h->htab[k] = s16(w16(r + MB_HTAB + 2 * k));
+    h->vision = r[MB_VISION];
 }

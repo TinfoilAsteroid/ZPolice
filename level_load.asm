@@ -196,6 +196,9 @@ load_level:
 vis_load:
         xor a
         ld (vis_ok),a
+        ld (vis_why),a
+        ld (vis_code),a
+        ld (vis_code+1),a
         ld a,(ll_level+12)
         ld (ll_vpal+12),a
         ld a,(ll_level+13)
@@ -204,19 +207,27 @@ vis_load:
         ld de,ll_vbuf
         ld bc,VPF_SIZE+1                ; (one more: a longer file isn't one)
         call fh_load
-        jr c,.none
+        ld e,1                          ; (why not, for the log: 1 the
+        jr c,.err                       ;   open or read, A its error;
+        ld (vis_code),bc                ;   2 the size, read: BC)
         ld hl,-VPF_SIZE
         add hl,bc
         ld a,h
         or l
-        jr nz,.none                     ; (not all of it)
+        ld e,2
+        jr nz,.why                      ; (not all of it)
         ld hl,ll_vbuf
         ld de,ll_vmagic
         ld c,VPAL_VERSION
         call ll_check
-        jr c,.none
+        ld e,3                          ; (3 not a vision palettes file)
+        jr c,.why
         ld a,1
         ld (vis_ok),a
+        jr .none
+.err:   ld (vis_code),a
+.why:   ld a,e
+        ld (vis_why),a
 .none:  xor a                           ; each level starts in normal vision
         ld (vision_mode),a              ; (its palette is in already)
         ret

@@ -482,12 +482,15 @@ What's left:
   under its 4K with each transfer rounded to 128; a refusal falls back for that
   group only). Still to do: measure again on a real Next (PI WINDOWS at 3,
   then 1-2, then OFF), then decide on F8.
-- [ ] **Windows per building: bit 5 of city_map** (free: zpolice.asm's notes on
-  CELL_CODE). Set, the building has windows on the Pi; clear, flat walls (the
-  pad and the terraces never). Keep it when the code changes (CELL_FLAGS has
-  it already), carry it to the Pi (accel.c's map copy keeps bits 0-5; city.c
-  to test it), and update the map editor to set and show it, and the level
-  files and gentables to carry it.
+- [x] (2026-12-22) **Windows per building: bit 5 of city_map** (DONE.md).
+  Each city has windows on a random 25% of its buildings for now: tune them
+  in the map editor (Windows on / off, Edit > Windows on a random share).
+- [ ] **Night vision outlines without the Pi drawing** (done with it,
+  2026-12-22: DONE.md). With no Pi, or PI FILL off, the Z80 still draws night
+  vision green as the palette's shades of green. Outlines there would mean
+  each face filled black (MAP_BG) and its edges drawn after it (draw_line,
+  skipping the edges the clipping made): measure the cost first. Night vision
+  monochrome likewise (white or grey lines), if wanted.
 - [ ] **Buildings' lighting: the nearer face(s) not always the lighter.** The
   rule (city.asm, and city.c's `building`): with an X and a Z side both seen,
   the one seen less squarely (the smaller distance across) is darker; the

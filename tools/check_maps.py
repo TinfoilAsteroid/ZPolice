@@ -31,7 +31,7 @@ def main():
         name = os.path.relpath(p, ROOT)
         try:
             m = cm.load(p)
-            errs = cm.validate(m["cells"], m["fams"], m["palette"])
+            errs = cm.validate(m["cells"], m["fams"], m["palette"], m["wins"])
             cities[m["city"]] = (m["cells"], m["fams"])
         except (OSError, ValueError, KeyError) as e:
             errs = [str(e)]

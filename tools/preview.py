@@ -60,7 +60,7 @@ def city_file(m, built):
     for code, fam in zip(m["cells"], m["fams"]):
         f = cm.family_for(code, fam)
         col.append(cm.city_col(f) if isinstance(f, int) else cm.GROUND_IDX)
-    return built[:32] + b"".join(pal_pair(c) for c in pal) + bytes(col) + bytes(m["cells"])
+    return built[:32] + b"".join(pal_pair(c) for c in pal) + bytes(col) + bytes(cm.map_byte(c, w) for c, w in zip(m["cells"], m["wins"]))
 
 
 def level_for(n, level):

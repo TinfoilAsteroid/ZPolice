@@ -22,6 +22,25 @@ def test_maps_and_levels():
     zp.check(r.returncode == 0, "check_maps.py: " + "; ".join(bad[:8] or [r.stderr.strip()]))
 
 
+def test_map_windows():
+    """Each city's buildings with windows (its map's "windows") are bit 5 of
+    the built CITYnn.ZPC's city_map bytes, on buildings only, and every map
+    has some (and not all)"""
+    import citymap as cm  # noqa: E402
+    for n in range(1, 100):
+        p = os.path.join(zp.ROOT, "maps", f"CITY{n:02d}.json")
+        if not os.path.exists(p):
+            break
+        m = cm.load(p)
+        with open(os.path.join(zp.ROOT, "ZPDATA", f"CITY{n:02d}.ZPC"), "rb") as f:
+            d = f.read()
+        cmap = d[32 + 512 + 4096:32 + 512 + 2 * 4096]
+        zp.check([b & cm.CELL_WINDOWS != 0 for b in cmap] == m["wins"], f"CITY{n:02d}: bit 5 isn't the map's windows")
+        zp.check([b & 0x1F for b in cmap] == m["cells"], f"CITY{n:02d}: the codes differ")
+        nb = sum(cm.can_have_windows(m["cells"], m["fams"], i) for i in range(cm.GRID * cm.GRID))
+        zp.check(0 < sum(m["wins"]) < nb, f"CITY{n:02d}: windows on {sum(m['wins'])} of {nb} buildings")
+
+
 def figures():
     return {n: sf.load(sf.figure_path(n)) for n in sf.FIGURE_NAMES}
 

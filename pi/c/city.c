@@ -9,6 +9,7 @@
 #include "piaccel.h"
 
 #define CELL_CODE 0x1F
+#define CELL_WINDOWS 0x20                /* a building with windows (the map's "windows": fill_windows) */
 #define CELL_HUMAN 0x40
 #define CELL_ZOMBIE 0x80
 #define SHADE_FACE 1
@@ -179,6 +180,26 @@ static int clip(const View *v, V *poly, int n, int planes)
     return n;
 }
 
+/* A clipped polygon's edges made by the clipping, not the building's own: both ends on one clip plane (bit k: the
+ * edge k to k + 1).  Night vision draws no outline along them. */
+static uint16_t cut_edges(const View *v, const V *poly, int n)
+{
+    uint16_t m = 0;
+    for (int k = 0; k < n && k < 16; k++) {
+        const V *a = &poly[k], *b = &poly[(k + 1) % n];
+        if (!a->on || !b->on)
+            continue;                    /* (an end of the building's own: its edge, or part of one) */
+        for (int q = 0; q < 5; q++) {
+            double ea = 1e-3 * (1 + fabs(a->p.Z)), eb = 1e-3 * (1 + fabs(b->p.Z));
+            if (fabs(plane_dist(v, a->p, PLANES[q])) < ea && fabs(plane_dist(v, b->p, PLANES[q])) < eb) {
+                m |= (uint16_t)(1u << k);
+                break;
+            }
+        }
+    }
+    return m;
+}
+
 /* the map byte at (i, j), -1 off the map or outside the rows read */
 static int code_at(const City *c, int i, int j)
 {
@@ -229,6 +250,7 @@ static Entry *emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
     if (!e)
         return NULL;
     e->face = -1;
+    e->cut = 0;
     e->kind = E_POLY;
     e->col = (uint8_t)col;
     e->roof = (uint8_t)roof;
@@ -344,6 +366,7 @@ static void building(const View *v, const City *c, int i, int j, int byte, Frame
             continue;                    /* wholly outside one plane */
         uint8_t pts[MAXV][2];
         int n;
+        uint16_t cut = 0;
         if (!oo) {
             n = 4;
             for (int k = 0; k < 4; k++)
@@ -357,13 +380,16 @@ static void building(const View *v, const City *c, int i, int j, int byte, Frame
             n = clip(v, poly, 4, oo);
             if (n < 3)
                 continue;
+            cut = cut_edges(v, poly, n);
             for (int k = 0; k < n; k++)
                 project(v, poly[k].p, poly[k].on, pts[k]);
         }
         int bld = (byte & CELL_CODE) <= 15;     /* (a building: not the pad or the terraces) */
         Entry *e = emit(o, cols[f], f == 4 && bld, (const uint8_t (*)[2])pts, n);   /* (a roof: a building's; the
                                                   * pad's and the terraces' keep their colours, grey or not) */
-        if (e && f < 4 && bld && !wall && near_face(v, f, x0, x1, z0, z1)) {   /* its walls may have windows
+        if (e)
+            e->cut = cut;
+        if (e && f < 4 && bld && (byte & CELL_WINDOWS) && !wall && near_face(v, f, x0, x1, z0, z1)) {   /* its walls may have windows
                                                                                  * (fill_windows) */
             e->face = (int8_t)f;
             e->fw = (int16_t)(f == 0 ? x0 : f == 1 ? x1 : f == 2 ? z0 : z1);

@@ -116,15 +116,53 @@ fh_close:
 
 ;------------------------------------------------------------------------------
 ; A = handle, HL = address, BC = length -> BC = bytes read (fewer at the end
-; of the file)
+; of the file), carry clear; or carry and A an error.  A real Next's F_READ
+; may return fewer bytes than asked for before the end (one LEVELnn.ZPV read
+; gave 596 of 2,057), so it reads again until it has them all or a read
+; returns none (the end).  Keeps DE and IX.
 ;------------------------------------------------------------------------------
 fh_read:
+        push de
         push ix
+        ld (fr_hand),a
+        ld (fr_left),bc
+        ld de,0                         ; DE: read so far
+.lp:    ld bc,(fr_left)
+        ld a,b
+        or c
+        jr z,.done                      ; all of it
         push hl
         pop ix
+        ld a,(fr_hand)
+        push de
+        push hl
         ESXDOS F_READ
-        pop ix
+        pop hl
+        pop de
+        jr c,.err
+        ld a,b
+        or c
+        jr z,.done                      ; none: the end of the file
+        add hl,bc                       ; the address on,
+        ex de,hl
+        add hl,bc                       ; the count up,
+        ex de,hl
+        push hl
+        ld hl,(fr_left)                 ; and fewer left
+        or a
+        sbc hl,bc
+        ld (fr_left),hl
+        pop hl
+        jr .lp
+.done:  ld b,d
+        ld c,e
+        ld a,(fr_hand)
+        or a                            ; (carry clear)
+.err:   pop ix
+        pop de
         ret
+fr_hand:    db 0                        ; fh_read: the handle,
+fr_left:    dw 0                        ;   and the bytes still to read
 
 ;------------------------------------------------------------------------------
 ; A = handle, HL = address, BC = length -> BC = bytes written

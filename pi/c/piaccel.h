@@ -90,6 +90,7 @@ int dbg_flush(PiDebug *d);
 #define MB_LIST_LEN 52
 #define MB_STATS 54
 #define MB_HTAB 64
+#define MB_VISION 128                    /* the vision mode (vision_mode), each frame: VM_NV_GREEN drawn as outlines */
 #define MB_CFG_WIN 136                   /* PI WINDOWS: the walls' windows to this many cells away; 0 none */
 #define MB_CFG_SEQ 137                   /* the Next's settings for the Pi, sent at each level's start */
 #define MB_CFG_UP 138                    /* DW MHz 8.8: the clock reading the Next */
@@ -169,12 +170,19 @@ typedef struct {
     int cam_y, yaw, pitch, yaw_frac, pitch_frac;
     int sin_y, cos_y, sin_p, cos_p;      /* S7.8 */
     int htab[32];
+    int vision;                          /* vision_mode: 0 normal, VM_NV_GREEN, ... */
 } Header;
 
 void header_read(Header *h, const uint8_t *raw);
 
 /* ---- city.c ---- */
 #define GRID_MAX 64
+/* Night vision, green (vision_mode VM_NV_GREEN), the Pi drawing: the buildings black, their edges and their
+ * windows' outlines green.  Entries every vision palette keeps as they are (tools/visionpal.py KEEP). */
+#define VM_NV_GREEN 1
+#define NV_FACE 39                       /* MAP_BG: black */
+#define NV_EDGE 15                       /* HUD_COL: bright green */
+#define NV_WIN 51                        /* MAP_ZOMBIE_MID: mid green */
 #define CELL 256                         /* world units a cell */
 #define WIN_FAR_DEFAULT (3 * CELL)       /* a wall's windows this near (--windows; the Next's PI WINDOWS 3) */
 
@@ -210,6 +218,7 @@ typedef struct {
     uint16_t id;                         /* a polygon: its place among the buildings (owner[] counts by it) */
     int8_t face;                         /* a building's wall with windows: 0 -X, 1 +X, 2 -Z, 3 +Z; -1 none */
     int16_t fw, fs, fh;                  /*   its plane (x or z), where it starts along it, its height (world) */
+    uint16_t cut;                        /* a polygon: bit k, its edge k to k + 1 made by clipping (no outline) */
 } Entry;
 
 typedef struct {
@@ -275,7 +284,8 @@ int encode_list(const Frame *f, uint8_t *out, size_t cap);
 /* The polygons filled into buf (256 x view_h colours, the background already there), owner[] the entry that
  * drew each pixel last (+1; 0 the background); roofs in grey if grey >= 0 */
 void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *owner);
-void fill_windows(const View *v);       /* the walls' windows drawn by fill_frame from this camera (NULL: none) */
+void fill_windows(const View *v);
+void fill_nv(int on);                    /* 1: fill_frame draws night vision's outlines (NV_*) */       /* the walls' windows drawn by fill_frame from this camera (NULL: none) */
 /* The figures' list (--fill), with occlusion: each figure not wholly hidden, and after it what covers it: the pixels
  * of its rectangle that nearer buildings own, as rectangles and spans in buf's colours.  Its length (no LIST_END), or
  * -1 too long.  *figs, *redo: how many figures and other entries went in */
@@ -314,6 +324,7 @@ typedef struct {
     int windows;                         /* --fill: the buildings' walls with windows (the Next's PI WINDOWS) */
     int win_force;                       /* -1: as the Next says; 0: never (--no-windows, --true-roofs: the Z80's
                                           * flat walls); 1: always (--windows) */
+    int last_vision;                     /* the vision mode last logged (-1: none yet) */
     int win_far, win_far_set;            /* a wall's windows drawn this near, world units (the Next's PI WINDOWS
                                           * in cells; --win-far N, set: that, whatever the Next says) */
     int own_trig;                        /* 1: the Pi's own sines, cosines and the camera's fraction */

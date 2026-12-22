@@ -271,9 +271,10 @@ PI FILL A/B on a real Next, 27 turns with the Pi drawing and 26 with its maths, 
 
 With the Pi drawing the view, the walls of the buildings have windows: `fill_windows` (pi/c/fill.c) draws them into the Pi's own picture as each wall is filled, so everything after it (the view's changes, what covers each figure, the Pi's copy of each buffer) carries them with no change to the Next. With the Pi's maths only, or no Pi, the walls stay flat: the Z80 would fill them too slowly.
 
-- **Perspective-correct:** each pixel's ray (camera space, depth 1) turned back to the world and met with the wall's plane (`Entry.face`, `fw`, `fs`, `fh`, set by `building` in city.c): one divide a pixel, and the depth comes free.
+- **Perspective-correct:** each pixel's ray (camera space, depth 1) turned back to the world and met with the wall's plane (`Entry.face`, `fw`, `fs`, `fh`, set by `building` in city.c). From 2026-12-22 the maths is cheaper (`windows_row`): single precision, no `floor()`, and the ray worked out exactly only every 8th pixel (`WIN_STEP`), the point on the wall stepped in a straight line between; a run where the depth changes by more than 4% (`WIN_BEND`: near walls seen edge-on), or that crosses the plane's edge or the distance limit, is done a pixel at a time. Against the exact double-precision sum, on random walls within 3 cells: 5.6 times faster on a PC (likely more on the Pi Zero, whose double divides and `floor()` cost more), 0.28% of pane pixels a pixel out. First real-Next figures to beat (PI WINDOWS 3): buildings 1.2-4.9 ms a frame; at PI WINDOWS 9, 3.0-7.1.
 - **Sizes (world units, 12.8 to the metre), from 2026-12-22:** bays 64 across (4 to a wall), storeys 80 (~6.2 m); the pane 24 x 18 in each (~1.9 x 1.4 m); none within 8 of the roof. About a third of the pane pixels of the first sizes (bays 32, storeys 40, panes 16 x 18), which cost too much on a real Next (below).
 - **Colour:** the family's other shade: on a wall in the face shade the dark one, on the darker side the roof shade.
+- **Only on the buildings the map gives them:** bit 5 of their city_map byte (CELL_WINDOWS; the map's "windows", set in the map editor; for now a random 25% of each city's buildings).
 - **Not on:** roofs, the landing pad and the terraces (codes 16 and 17), the level's perimeter walls (nor the void past them), or a wall further across the ground than PI WINDOWS cells (and no pixel deeper than that): nearer walls only, as they show the panes best and cost the most to leave flat.
 - **Options:** the Next's key 9 menu, **PI WINDOWS**: OFF, or 1-9 cells (256 units each), default 3 (`pi_cfg_win`, mailbox byte 136, sent with the other settings). On the Pi: `--no-windows`, or `--true-roofs` (the tests' pictures), flat whatever the Next says; `--windows` on all the same; `--win-far N` the distance in world units whatever the Next says. The Pi's log's settings line says which.
 - **Checked** (`test_c_windows`): against the same frames flat, every pixel that differs is a wall turned to its pane colour; 570-2,050 pane pixels a frame in the played scenes (1,500-5,500 with the first sizes); the same monsters drawn; the hardware build's pictures the same; `--win-far 300` a subset of the panes (about 1,000 a frame fewer). `test_settings_mid_level`: PI WINDOWS changed in the menu is sent.
@@ -281,6 +282,35 @@ With the Pi drawing the view, the walls of the buildings have windows: `fill_win
 - **spidev's limit, found with it:** the Pi sends up to 16 writes in one system call; spidev rounds each up to the DMA alignment before checking the total against its 4K buffer, so a group near 4K was refused ("Message too large") and the Pi then sent one at a time for the rest of the run. Now `dbg_queue_sram` (protocol.c) counts each write rounded up to 128 bytes, so a group fits, and a refused group goes one at a time on its own (`spi_batch`, spi.c; given up after 20 refusals).
 
 **Fixed with it:** in the Pi's view the landing pad and the terraces round it (the green barricades) had grey roofs, as the buildings' are while the Pi draws (proof it does). Only the buildings' roofs are grey now; the pad keeps its white and the terraces their green.
+
+### The cheaper window maths on a real Next (2026-12-22)
+
+PI WINDOWS 5 (windows on 25% of the buildings), 47 played blocks of 500 frames and 5 A/B turns each way; against the two runs before it (the old maths), the blocks with the view changing:
+
+| | 3 cells, old maths | 9 cells, old maths | **5 cells, new maths** |
+|---|---|---|---|
+| The Next's frame | 11.4 ms | 13.9 ms | **10.1 ms** |
+| The Pi's time | 6.5 ms | 8.8 ms | **5.8 ms** |
+| — buildings (flat walls alone ~1.2) | 2.39 (most 4.9) | 4.70 (most 7.1) | **1.94 (most 3.5)** |
+| Frames over 20 ms | 2.0% | 7.0% | **0.5%** |
+
+- The windows' own share of the buildings' time (less the ~1.2 ms of flat walls): ~1.2 ms at 3 cells and ~3.5 at 9 with the old maths, ~0.75 at 5 cells with the new: about 3 times cheaper on the Pi (5.6 on a PC).
+- A/B turns: the Pi drawing 7.3-8.1 ms (7.6 on average), its maths 13.1-15.6 (14.2): light scenes (48-154 view bytes a frame).
+- Six single frames of 34-40 ms, one in each of six otherwise quiet blocks: not the windows (those blocks sent little); to watch.
+- The GAME line showed the vision palettes not loaded (owned 7, palettes 0): the reason (vis_why, vis_code) is in the line from now on.
+- The next run (PI WINDOWS 9, the new maths, 21 moving blocks): the frame 11.9 ms, the Pi 7.1, buildings 2.77 (most 4.5), 2.9% of frames over 20 ms; against 13.9, 8.8, 4.70 and 7.0% at 9 cells with the old maths. Its GAME line said why the vision palettes weren't there: 2, 596: the read returned 596 of the file's 2,056 bytes. A real Next's F_READ may stop short before the end; `fh_read` (file_handler.asm) now reads on until it has everything or the file ends (test_vision's test_short_reads: nexsim's `esx_read_max` stops each read at a boundary; without the fix the game doesn't even start).
+
+### Night vision green as outlines (2026-12-22)
+
+The Pi logs each change of vision mode ("vision: ..."), and the log's GAME line (key 9, D) ends with the vision modes owned (VIS_* bits: 7 all three), whether the level's vision palettes loaded (1), and the mode in use: N does nothing with none owned (a continued save game keeps the modes it was saved with, even in a debug build) or no LEVELnn.ZPV on the card.
+
+With the Pi drawing the view and the vision mode night vision green (`vision_mode` 1, posted by the Next each frame at mailbox byte 128, `PIMB_VISION`), `fill_frame` (pi/c/fill.c, `fill_nv`) draws each building's faces black and its edges green, with no lighting:
+
+- **Colours:** entries every vision palette keeps (tools/visionpal.py `KEEP`): faces `NV_FACE` 39 (MAP_BG, black), edges `NV_EDGE` 15 (HUD_COL, bright green), the window panes' outlines `NV_WIN` 51 (MAP_ZOMBIE_MID, mid green). The sky, ground, street dots and figures keep the night vision palette's colours. The perimeter wall above the horizon (SKY_IS_WALL) is black too, like its near cells.
+- **Edges:** each face's, a line after it is filled, so nearer faces cover them as they do the faces. Edges the clipping made (the screen's edges, the near plane: both ends on one clip plane) aren't drawn (`Entry.cut`, `cut_edges` in city.c).
+- **Windows:** on the buildings that have them (city_map bit 5, within PI WINDOWS), each pane's outline: the pixels where a row's panes start or end, across or down.
+- **Cost:** the same maths as the flat view and the windows, plus the lines; the view's changes are a little more broken up, so a little more over the link. Not yet measured on a real Next.
+- Without the Pi drawing (no Pi, or PI FILL off) night vision is still the palette's alone: a TODO item.
 
 ### After F15 and F16 (real Next, 2026-12-21)
 

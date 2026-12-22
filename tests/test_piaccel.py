@@ -166,8 +166,9 @@ class Pi:
         self.log.append(text)
 
     def trouble(self):
-        """What it logged but the settings (which it says each time they come, quiet or not)"""
-        return [x for x in self.log if not x.startswith("settings: ")]
+        """What it logged but the settings and the vision mode (which it says each time they change, quiet or
+        not)"""
+        return [x for x in self.log if not x.startswith(("settings: ", "vision: "))]
 
 
 def flips(cpu, n):
@@ -263,7 +264,7 @@ def test_mailbox_layout_matches():
                  "PI_LIST_PARTS": mb.LIST_PARTS, "PI_LIST_LINE": mb.LIST_LINE, "PI_LIST_SPANS": mb.LIST_SPANS,
                  "PI_FILL_MARK": mb.FILL_MARK, "PI_DOTS_MARK": mb.DOTS_MARK, "PI_LIST_STRIP": mb.LIST_STRIP,
                  "PI_LIST_DOTS": mb.LIST_DOTS, "PIMB_CFG_SEQ": mb.CFG_SEQ, "PIMB_CFG_UP": mb.CFG_UP,
-                 "PIMB_CFG_DOWN": mb.CFG_DOWN, "PIMB_CFG_QUIET": mb.CFG_QUIET, "PIMB_CFG_FILL": mb.CFG_FILL, "PIMB_CFG_WIN": mb.CFG_WIN,
+                 "PIMB_CFG_DOWN": mb.CFG_DOWN, "PIMB_CFG_QUIET": mb.CFG_QUIET, "PIMB_CFG_FILL": mb.CFG_FILL, "PIMB_CFG_WIN": mb.CFG_WIN, "PIMB_VISION": mb.VISION,
                  "PIMB_MODE": mb.MODE, "PIMB_CLEARED": mb.CLEARED, "PIMB_DIRTY_PAGE": mb.DIRTY_PAGE,
                  "PIMB_DIRTY": mb.DIRTY, "PIMB_LIST_MAX": mb.LIST_MAX, "PIMB_MAP_VER": mb.MAP_VER, "PIMB_FIGS_SEQ": mb.FIGS_SEQ,
                  "PIMB_LIST_LEN": mb.LIST_LEN, "PIMB_STATS": mb.STATS, "PIMB_LIST": mb.LIST, "PIMB_SIZE": mb.SIZE,
@@ -1006,9 +1007,12 @@ def test_log_key_turns_timing_on():
                 first = save(True)
                 game = [x for x in first.splitlines() if x.startswith("GAME: MARK F;")]
                 zp.check(game and "NO COMPARISON" in first and "Pi draws: 8 frames" in first, f"the first file: {first}")
-                nums = [int(x) for x in game[0].split("ERRORS: ")[1].split()]
+                nums = [int(x) for x in game[0].split("CODE: ")[1].split()]
                 zp.check(nums[:4] == [1, 1, 1, 1] and nums[4] >= 5 and nums[5] == 0 and nums[7] >= 5 and nums[8] == 0,
                          f"the game's counts: {game[0]}")
+                zp.check(nums[9:] == [7, 1, 0, 0, 2056], f"the vision modes (owned, palettes, mode, why not, code; a "
+                         f"debug build: all): "
+                         f"{game[0]}")
                 zp.check(cpu.page(mb.MAILBOX_PAGE)[mb.CFG_FILL] == 2, "A/B not sent")
                 flips(cpu, 36)
                 second = save()
@@ -1230,7 +1234,7 @@ SCENES = [("level 10", 10, "WPN_GUN", thick_of_it, 12), ("level 40", 40, "WPN_RO
           ("the devil", 50, "WPN_MISSILE", the_big_one("ZT_DEVIL", (1000, 1000, 700, 700, 420, 1500)), 10)]
 
 
-def played_run(scene, args, fill=None):
+def played_run(scene, args, fill=None, vision=0):
     """a scene played with fire held: each frame's view, the monsters' drawn marks (fig_seen: +31..33), what was in
     the lists, the frames' T-states, and the Pi. Every frame starts from the same place whatever the Pi does: no
     clock (zptest's clk_test), the camera set each frame"""
@@ -1242,6 +1246,7 @@ def played_run(scene, args, fill=None):
         pi = Pi(cpu, c=True, args=args)
         try:
             zp.start_game(cpu, level)
+            cpu.wr(sym["vision_mode"], vision)       # (the picture's indices: the palette doesn't matter)
             slot = cpu.rd(sym["wpn_sel"])
             cpu.wr(sym["wpn_slots"] + 2 * slot, sym[weapon])
             cpu.wr(sym["wpn_slots"] + 2 * slot + 1, 200)
@@ -1309,7 +1314,8 @@ def test_c_played():
 
 
 def test_c_windows():
-    """The Pi drawing the view with windows on the walls (F25; --windows with --true-roofs: the roofs as the Z80's):
+    """The Pi drawing the view with windows on the walls of the buildings the map gives them (F25, city_map bit 5;
+    --windows with --true-roofs: the roofs as the Z80's):
     against the same frames flat, every pixel that differs a wall's turned to its family's other shade (its panes),
     there are panes, and the same monsters drawn; the hardware build (DMA+) the same pictures.  So what the Pi sends
     (the view's changes, what covers the figures) carries the panes, and its copy of each buffer stays true"""
@@ -1335,7 +1341,8 @@ def test_c_windows():
                     n += 1
             panes.append(n)
         zp.check(not bad, f"{name}: {len(bad)} pixels differ other than as panes, e.g. (frame, flat, windows) {bad[:5]}")
-        zp.check(min(panes) > 200, f"{name}: pane pixels a frame {panes}")
+        zp.check(sum(panes) > 100 and max(panes) > 20, f"{name}: pane pixels a frame {panes}")   # (on the
+        # buildings the map gives windows: about a quarter of them)
         zp.check(win[1] == flat[1], f"{name}: the monsters marked seen differ")
         if scene is SCENES[0]:
             hw = run("--windows", build=(NEX_HW, SYM_HW))
@@ -1350,6 +1357,47 @@ def test_c_windows():
             zp.note(f"{name}: --win-far 300 leaves out {fewer // len(panes)} pane pixels a frame")
         zp.note(f"{name}: pane pixels a frame {min(panes)}-{max(panes)}; mean frame, T: flat {sum(flat[3]) // len(panes):,}, "
                 f"windows {sum(win[3]) // len(panes):,}")
+
+
+def test_c_night_vision():
+    """Night vision, green (vision_mode 1), the Pi drawing the view: the buildings black (NV_FACE), their edges
+    bright green (NV_EDGE), the panes of those with windows outlined mid green (NV_WIN); no building colours left;
+    the sky, ground and figures as in normal vision; the same monsters drawn.  The three entries are ones every
+    vision palette keeps (visionpal.KEEP), black and greens"""
+    import visionpal as vp  # noqa: E402
+    FACE, EDGE, WIN = 39, 15, 51
+    zp.check({FACE, EDGE, WIN} <= vp.KEEP, "NV_FACE, NV_EDGE, NV_WIN aren't all kept by every vision palette")
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    for scene in SCENES[:2]:
+        name = scene[0]
+
+        def run(vision):
+            return with_build(NEX, SYM, lambda: played_run(scene, ["--z80-trig", "--fill", "--true-roofs", "--windows"],
+                                                           vision=vision))  # noqa: B023
+        norm, nv = run(0), run(1)
+        counts = {FACE: 0, EDGE: 0, WIN: 0}
+        bld, same = [], 0
+        for p, q in zip(norm[0], nv[0]):
+            for a, b in zip(p, q):
+                if b in counts:
+                    counts[b] += 1
+                if b < 64 and b % 4 != 3:
+                    bld.append(b)        # (a building's shade: none should be left)
+                same += a == b
+        zp.check(not bld, f"{name}: {len(bld)} pixels in a building colour in night vision, e.g. {bld[:5]}")
+        n = len(norm[0])
+        zp.check(counts[FACE] > 1000 * n and counts[EDGE] > 50 * n and counts[WIN] > 0,
+                 f"{name}: black {counts[FACE] // n}, edges {counts[EDGE] // n}, window outlines {counts[WIN] // n} "
+                 "pixels a frame")
+        zp.check(nv[1] == norm[1], f"{name}: the monsters marked seen differ")
+        zp.check("vision: night vision green (the Pi drawing: outlines)" in nv[4].log and
+                 not any(x.startswith("vision: ") for x in norm[4].log), f"{name}: the log's vision lines")
+        zp.note(f"{name}: a frame: black {counts[FACE] // n}, edges {counts[EDGE] // n}, window outlines "
+                f"{counts[WIN] // n}; {same // n} pixels as in normal vision (the sky, ground, figures)")
 
 
 def test_c_compare():

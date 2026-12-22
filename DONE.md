@@ -4,6 +4,40 @@ Completed items moved from TODO.md, under the same headings.
 
 ## Pi accelerator (2026-11-25)
 
+- (Done 2026-12-22, **fixed:** night vision and thermal did nothing on a real
+  Next: the level's vision palettes didn't load, as F_READ returned 596 of
+  LEVELnn.ZPV's 2,056 bytes (a real Next may return fewer before the end).
+  `fh_read` reads on until it has them all or the file ends, for every file
+  the game reads. vis_load records why the palettes aren't there (vis_why,
+  vis_code: in the log's GAME line). nexsim can stop each read short
+  (`esx_read_max`); test_vision's test_short_reads and test_why_not_loaded.)
+- (Done 2026-12-22, the windows' maths cheaper (`windows_row`, pi/c/fill.c):
+  single precision, no floor(), exact every 8th pixel and stepped between
+  (each pixel exactly where the depth changes over 4% in the run): 5.6x faster
+  on a PC, 0.28% of pane pixels a pixel out. The log: the Pi says each change
+  of vision mode; the GAME line has the vision modes owned, their palettes
+  loaded, and the mode. Checked: the debug build gives a new game all three
+  vision modes and N steps through them, the plain and Pi builds alike.)
+- (Done 2026-12-22, night vision green as outlines, the Pi drawing the view:
+  the buildings black (NV_FACE 39, MAP_BG), their edges bright green (NV_EDGE
+  15, HUD_COL), the panes of those with windows outlined mid green (NV_WIN 51,
+  MAP_ZOMBIE_MID): entries every vision palette keeps. No lighting. Edges the
+  clipping made (screen edges, the near plane) aren't outlined (Entry.cut);
+  the perimeter wall above the horizon is black too. The Next posts
+  vision_mode each frame (mailbox byte 128). The sky, ground, dots and
+  figures as the night vision palette has them. Checked: test_c_night_vision.)
+- (Done 2026-12-22, windows per building: bit 5 of city_map, CELL_WINDOWS,
+  set on the buildings whose walls have windows; the Pi draws windows only on
+  those. The maps hold them as an optional "windows" layer (tools/citymap.py:
+  "W" or ".", 64 rows), each city's set on a random 25% of its buildings
+  (seeded, "windows n"), for tuning by hand. gentables.py puts the bit in
+  CITYnn.ZPC and a WINDOWS section in CITYnn.TXC; the map editor has Windows
+  on / off tools, a white mark on each such building (View > Show windows)
+  and Edit > Windows on a random share...; validate refuses windows on
+  anything but a building (or on the perimeter wall). The Z80's readers all
+  mask with CELL_CODE (or bld_height's 31): its pictures are unchanged.
+  A level's map changes write the whole code, so a changed cell has none.
+  Checked: test_data's test_map_windows, test_c_windows.)
 - (Done 2026-12-21, F25: windows on the buildings' walls with the Pi drawing the
   view (`fill_windows`, pi/c/fill.c): perspective-correct, bays 32 x storeys 40
   units, panes 16 x 18, none past 768 units; `--no-windows`, `--windows`;

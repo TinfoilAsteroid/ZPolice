@@ -1,0 +1,54 @@
+Tue Mar 17 10:07:09 UTC 2026
+total 112
+-rwxr-xr-x    1 root     root         91584 Mar 17 10:03 piaccel
+-rw-r--r--    1 root     root          6131 Mar 17 10:07 piaccel.log
+-rw-r--r--    1 root     root           142 Mar 17 10:07 zpgame
+-rw-r--r--    1 root     root            29 Mar 17 10:07 zplog
+-rw-r--r--    1 root     root            33 Mar 17 10:03 zpv
+
+RUNNING:
+2520 /ram/piaccel
+
+tuning: the CPU's full clock on, real-time priority on
+SPI writes sent together: on
+the gap sent over: 10 bytes (a transfer 16.6 us, a byte 1.60 us)
+settings: reading at 4.00 MHz, writing at 11.00 MHz, quiet, the Pi drawing the view, no windows
+settings: reading at 4.00 MHz, writing at 11.00 MHz, quiet, the Pi drawing the view, windows to 768 units (3.0 cells)
+Pi draws: 500 frames, 6.5 ms each (154.2 fps), 95% within 6.8, slowest 7.0, 0 over 20; the Pi 3.9 ms: buildings 1.2, view 2.0, waiting 0.3, figures and list 0.3; the link: 647 bytes read, 90 written (view 26); 0 errors
+Pi draws: 500 frames, 9.0 ms each (111.1 fps), 95% within 10.3, slowest 10.8, 0 over 20; the Pi 4.9 ms: buildings 1.2, view 3.0, waiting 0.3, figures and list 0.3; the link: 817 bytes read, 573 written (view 505); 0 errors
+Pi draws: 500 frames, 10.0 ms each (100.3 fps), 95% within 12.4, slowest 14.0, 0 over 20; the Pi 6.0 ms: buildings 2.4, view 2.9, waiting 0.3, figures and list 0.3; the link: 794 bytes read, 480 written (view 416); 0 errors
+Pi draws: 500 frames, 9.2 ms each (108.8 fps), 95% within 11.4, slowest 12.4, 0 over 20; the Pi 5.3 ms: buildings 1.8, view 2.9, waiting 0.3, figures and list 0.3; the link: 777 bytes read, 446 written (view 382); 0 errors
+settings: reading at 4.00 MHz, writing at 11.00 MHz, quiet, the Pi drawing the view, windows to 768 units (3.0 cells)
+settings: reading at 4.00 MHz, writing at 11.00 MHz, logging, comparing: the Pi drawing the view, then its maths only, by turns, windows to 768 units (3.0 cells)
+settings: reading at 4.00 MHz, writing at 11.00 MHz, logging, comparing: the Pi drawing the view, then its maths only, by turns, windows to 768 units (3.0 cells)
+Pi draws: 95 frames, 6.9 ms each (146.0 fps), 95% within 7.1, slowest 7.2, 0 over 20; the Pi 4.2 ms: buildings 1.6, view 2.0, waiting 0.3, figures and list 0.2; the link: 631 bytes read, 112 written (view 48); 0 errors
+attached
+Pi's maths: 95 frames, 14.7 ms each (67.8 fps), 95% within 15.7, slowest 16.2, 0 over 20; the Pi 3.7 ms: buildings 1.3, view 0.0, waiting 0.4, figures and list 2.0; the link: 1441 bytes read, 803 written (view 0); 0 errors
+attached
+Pi draws: 95 frames, 7.2 ms each (138.8 fps), 95% within 8.8, slowest 9.4, 0 over 20; the Pi 4.3 ms: buildings 1.5, view 2.3, waiting 0.3, figures and list 0.2; the link: 658 bytes read, 180 written (view 116); 0 errors
+attached
+Pi's maths: 95 frames, 13.2 ms each (75.5 fps), 95% within 14.2, slowest 14.4, 0 over 20; the Pi 3.7 ms: buildings 1.4, view 0.0, waiting 0.4, figures and list 1.9; the link: 1213 bytes read, 675 written (view 0); 0 errors
+attached
+Pi draws: 95 frames, 9.8 ms each (101.9 fps), 95% within 12.7, slowest 14.4, 0 over 20; the Pi 5.6 ms: buildings 2.1, view 3.0, waiting 0.3, figures and list 0.2; the link: 802 bytes read, 478 written (view 414); 0 errors
+attached
+Pi's maths: 95 frames, 14.1 ms each (70.7 fps), 95% within 15.7, slowest 16.2, 0 over 20; the Pi 3.8 ms: buildings 1.5, view 0.0, waiting 0.4, figures and list 1.9; the link: 1330 bytes read, 776 written (view 0); 0 errors
+attached
+Pi draws: 95 frames, 10.2 ms each (97.8 fps), 95% within 11.7, slowest 12.3, 0 over 20; the Pi 5.6 ms: buildings 1.6, view 3.3, waiting 0.3, figures and list 0.2; the link: 850 bytes read, 610 written (view 546); 0 errors
+attached
+Pi's maths: 95 frames, 13.2 ms each (75.7 fps), 95% within 14.4, slowest 15.3, 0 over 20; the Pi 3.7 ms: buildings 1.4, view 0.0, waiting 0.5, figures and list 1.8; the link: 1251 bytes read, 604 written (view 0); 0 errors
+attached
+Pi draws: 95 frames, 11.3 ms each (88.5 fps), 95% within 14.1, slowest 15.2, 0 over 20; the Pi 6.5 ms: buildings 2.7, view 3.2, waiting 0.3, figures and list 0.2; the link: 864 bytes read, 629 written (view 565); 0 errors
+attached
+settings: reading at 4.00 MHz, writing at 11.00 MHz, quiet, the Pi drawing the view, windows to 768 units (3.0 cells)
+Pi draws: 500 frames, 8.9 ms each (112.0 fps), 95% within 12.3, slowest 13.8, 0 over 20; the Pi 5.3 ms: buildings 1.6, view 2.8, waiting 0.3, figures and list 0.5; the link: 816 bytes read, 424 written (view 358); 0 errors
+Pi draws: 500 frames, 13.4 ms each (74.4 fps), 95% within 21.8, slowest 25.0, 52 over 20; the Pi 8.6 ms: buildings 4.4, view 3.3, waiting 0.3, figures and list 0.5; the link: 939 bytes read, 706 written (view 635); 0 errors
+Pi draws: 500 frames, 10.7 ms each (93.6 fps), 95% within 14.4, slowest 16.3, 0 over 20; the Pi 6.0 ms: buildings 1.8, view 3.2, waiting 0.3, figures and list 0.6; the link: 953 bytes read, 641 written (view 576); 0 errors
+Pi draws: 500 frames, 12.9 ms each (77.6 fps), 95% within 14.8, slowest 16.8, 0 over 20; the Pi 6.5 ms: buildings 1.7, view 3.9, waiting 0.3, figures and list 0.6; the link: 1125 bytes read, 1119 written (view 1024); 0 errors
+Pi draws: 500 frames, 14.1 ms each (70.9 fps), 95% within 19.2, slowest 21.4, 18 over 20; the Pi 7.9 ms: buildings 3.0, view 4.0, waiting 0.3, figures and list 0.6; the link: 1103 bytes read, 1035 written (view 941); 0 errors
+Pi draws: 500 frames, 11.5 ms each (87.2 fps), 95% within 15.2, slowest 17.1, 0 over 20; the Pi 6.5 ms: buildings 2.2, view 3.4, waiting 0.3, figures and list 0.5; the link: 964 bytes read, 778 written (view 707); 0 errors
+Pi draws: 500 frames, 14.5 ms each (68.8 fps), 95% within 27.9, slowest 32.1, 56 over 20; the Pi 9.3 ms: buildings 4.9, view 3.6, waiting 0.3, figures and list 0.5; the link: 985 bytes read, 853 written (view 778); 0 errors
+Pi draws: 500 frames, 11.2 ms each (89.4 fps), 95% within 14.4, slowest 16.0, 0 over 20; the Pi 5.9 ms: buildings 1.6, view 3.5, waiting 0.3, figures and list 0.4; the link: 973 bytes read, 817 written (view 749); 0 errors
+Pi draws: 500 frames, 10.2 ms each (98.1 fps), 95% within 13.8, slowest 16.1, 0 over 20; the Pi 6.0 ms: buildings 2.3, view 2.9, waiting 0.3, figures and list 0.5; the link: 875 bytes read, 525 written (view 461); 0 errors
+Pi draws: 500 frames, 12.9 ms each (77.5 fps), 95% within 18.5, slowest 21.6, 15 over 20; the Pi 6.8 ms: buildings 2.2, view 3.9, waiting 0.3, figures and list 0.4; the link: 1045 bytes read, 1093 written (view 988); 0 errors
+
+GAME: MARK F; FILL, QUIET; SENT FILL, QUIET; PI FRAMES, MISSED; PI MS, FRAMES, ERRORS: 00001 00001 00001 00001 08627 00000 00005 08627 00000 

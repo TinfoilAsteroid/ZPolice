@@ -17,7 +17,13 @@ ZPDATA/CITYnn.ZPC as built by gentables.py, with any shades set here).
 What to paint: Building (the selected height and colour), Road, Outer wall
 (height 15, the wall's colour family), Landing pad (only 1), Terrace (the
 pad's green defences; away from the base, barricades: at most 30, counted
-below the map), Out of bounds.
+below the map), Out of bounds; Windows on / Windows off: whether a
+building's walls have windows (drawn by the Pi accelerator: city_map bit 5,
+the map's "windows"), its height and colour left alone; anything else, and
+the perimeter wall, never has them.  A building with windows has a small
+white mark (View > Show windows).  Edit > Windows on a random share... sets
+them afresh on a share of the buildings (one change for Ctrl+Z).  Windows
+are the city's: not changed in level mode.
 
 Change (with the Building tool): Both (height and colour, as the cell is
 painted), Colour only (buildings keep their height and take the selected
@@ -126,7 +132,9 @@ CONVERT = {"NVG": "Convert to green", "NVM": "Convert to grey", "THM": "Convert 
 FLASH_MS = 3000                         # Show bad colours: flash this long,
 FLASH_STEP = 250                        # on / off every this many ms
 TOOLS = [("Building", "bld"), ("Road", "road"), ("Outer wall", "wall"),
-         ("Landing pad", "pad"), ("Terrace", "terrace"), ("Out of bounds", "void")]
+         ("Landing pad", "pad"), ("Terrace", "terrace"), ("Out of bounds", "void"),
+         ("Windows on", "winon"), ("Windows off", "winoff")]
+WIN_TOOLS = ("winon", "winoff")
 MODES = [("Pencil", "pencil"), ("Line", "line"), ("Box", "box"), ("Rectangle", "rect"),
          ("Fill", "fill"), ("Select", "select")]
 CHANGES = [("Both", "both"), ("Colour only", "colour"), ("Height only", "height")]
@@ -195,6 +203,8 @@ class Editor:
         self.city, self.name = 0, ""
         self.cells = [cm.ROAD] * (G * G)
         self.fams = [None] * (G * G)
+        self.wins = [False] * (G * G)   # buildings with windows (city_map bit 5)
+        self.wmarks = {}                # their marks on the canvas: cell -> item
         self.pal_over = {}              # shades set by hand: family -> 3 (r, g, b)
         self.pal_gen = grey_palette()   # the palette as generated (Reset)
         self.pal = grey_palette()       # as shown: pal_gen with pal_over (or lpal)
@@ -205,7 +215,7 @@ class Editor:
         self.active = tk.IntVar(value=0)        # the palette shown and edited:
                                         #   0 normal, 1.. VISION's
         self.dirty = False
-        self.undo = []                  # changes: lists of (index, code, family)
+        self.undo = []                  # changes: lists of (index, code, family, windows)
         self.stroke = None              # the change being made
         self.level = None               # level mode: the level's number,
         self.base = None                #   and the city as it is without it
@@ -216,6 +226,7 @@ class Editor:
         self.family = 1
         self.show_heights = tk.BooleanVar(value=False)
         self.invert_roads = tk.BooleanVar(value=False)   # (the view only)
+        self.show_windows = tk.BooleanVar(value=True)
         self.flash = None               # Show bad colours: [steps left, on, red cells, after job]
         self.start = None               # line / box / rectangle / select: the first cell
         self.sel = None                 # the selection: (x0, z0, x1, z1)
@@ -254,6 +265,7 @@ class Editor:
         em.add_separator()
         em.add_command(label="Wall round out of bounds", command=self.cmd_wall_void)
         em.add_command(label="Recolour off-wall wall colour", command=self.cmd_fix_walls)
+        em.add_command(label="Windows on a random share of buildings...", command=self.cmd_random_windows)
         em.add_separator()
         em.add_command(label="Edit colour family...", command=self.cmd_palette)
         mb.add_cascade(label="Edit", menu=em)
@@ -272,6 +284,8 @@ class Editor:
         vm.add_checkbutton(label="Show heights (grey)", variable=self.show_heights,
                            command=self.redraw)
         vm.add_checkbutton(label="Invert roads (white)", variable=self.invert_roads,
+                           command=self.redraw)
+        vm.add_checkbutton(label="Show windows (white marks)", variable=self.show_windows,
                            command=self.redraw)
         vm.add_separator()
         vm.add_command(label="Preview from a point...", command=self.cmd_preview)
@@ -364,6 +378,7 @@ class Editor:
         c = self.cell
         self.canvas.delete("all")
         self.canvas.config(width=G * c + 2 * BORDER, height=G * c + 2 * BORDER)
+        self.wmarks = {}
         self.rects = [self.canvas.create_rectangle(BORDER + x * c, BORDER + z * c,
                                                    BORDER + (x + 1) * c, BORDER + (z + 1) * c,
                                                    width=0)
@@ -405,6 +420,15 @@ class Editor:
 
     def paint(self, i):
         self.canvas.itemconfig(self.rects[i], fill=self.cell_colour(i))
+        mark = self.wins[i] and self.show_windows.get()
+        if mark and i not in self.wmarks:   # windows: a small white square
+            c, x, z = self.cell, i % G, i // G
+            d = max(1, c // 4)
+            x0, z0 = BORDER + x * c + (c - 2 * d) // 2, BORDER + z * c + (c - 2 * d) // 2
+            self.wmarks[i] = self.canvas.create_rectangle(x0, z0, x0 + 2 * d, z0 + 2 * d, fill="white",
+                                                          outline="black", width=1 if c >= 8 else 0)
+        elif not mark and i in self.wmarks:
+            self.canvas.delete(self.wmarks.pop(i))
 
     def redraw(self):
         self.stop_flash()               # (its cells are redrawn anyway)
@@ -513,15 +537,22 @@ class Editor:
         self.npad = len(cm.pads(self.cells))
         self.refused = None
 
-    def put(self, i, code, fam):
-        """Cell i to (code, family) in the change being made, unless that
-        would make a second landing pad or a 31st barricade (or, in level
-        mode, touch the pad).  False if refused."""
-        old = (self.cells[i], self.fams[i])
-        if old == (code, fam):
+    def put(self, i, code, fam, win=None):
+        """Cell i to (code, family) and windows (None: as they are, if it can
+        still have them) in the change being made, unless that would make a
+        second landing pad or a 31st barricade (or, in level mode, touch the
+        pad or the windows).  False if refused."""
+        old = (self.cells[i], self.fams[i], self.wins[i])
+        if win is None:
+            win = old[2]
+        win = win and cm.is_building(code) and not (code == cm.WALL_H and fam == cm.WALL_FAMILY)
+        if old == (code, fam, win):
             return True
         x, z = i % G, i // G
         base = (x, z) in cm.base_cells()
+        if self.level is not None and win != old[2] and (code, fam) == old[:2]:
+            self.refused = "windows are the city's: change them on the city map (Level > Back to the city map)"
+            return False
         if self.level is not None and cm.PAD in (code, old[0]):
             self.refused = "a level can't move or add the landing pad"
             return False
@@ -536,8 +567,8 @@ class Editor:
             return False
         self.nbarr += is_b - was_b
         self.npad += (code == cm.PAD) - (old[0] == cm.PAD)
-        self.stroke.append((i, old[0], old[1]))
-        self.cells[i], self.fams[i] = code, fam
+        self.stroke.append((i, old[0], old[1], old[2]))
+        self.cells[i], self.fams[i], self.wins[i] = code, fam, win
         self.paint(i)
         return True
 
@@ -560,6 +591,10 @@ class Editor:
         """What painting cell i makes it, (code, family), with Change (the
         Building tool: Colour only keeps a building's height, Height only its
         colour, and both leave other cells alone); None: left alone."""
+        if self.tool.get() in WIN_TOOLS:    # windows on / off: buildings only
+            if not cm.can_have_windows(self.cells, self.fams, i):
+                return None
+            return self.cells[i], self.fams[i], self.tool.get() == "winon"
         code, fam = self.new_value()
         how = self.change.get()
         if self.tool.get() != "bld" or how == "both":
@@ -684,6 +719,8 @@ class Editor:
         """Flood fill: every cell like (x, z) joined to it side to side."""
         i0 = z * G + x
         like = (self.cells[i0], self.fams[i0])
+        if self.tool.get() in WIN_TOOLS:    # (windows: the building's like it,
+            like = like + (self.wins[i0],)  #   with the same windows)
         if self.target(i0) in (None, like):
             return self.say("that area is already this" if self.target(i0) else
                             "Colour / Height only change buildings: that isn't one")
@@ -695,7 +732,8 @@ class Editor:
             for dx, dz in cm.ORTH:
                 nx, nz = cx + dx, cz + dz
                 j = nz * G + nx
-                if 0 <= nx < G and 0 <= nz < G and j not in seen and (self.cells[j], self.fams[j]) == like:
+                if 0 <= nx < G and 0 <= nz < G and j not in seen and \
+                        (self.cells[j], self.fams[j], self.wins[j])[:len(like)] == like:
                     seen.add(j)
                     todo.append(j)
         self.put_all(pts, f"filled {len(pts)} cells")
@@ -753,6 +791,8 @@ class Editor:
         what = f"building, height {code}" if cm.is_building(code) else names[code]
         if cm.is_building(code) and fam is not None:
             what += f", family {cm.family_text(fam)}"
+        if self.wins[i]:
+            what += ", windows"
         if cm.is_building(code) and not cm.is_bld_family(fam):
             what += " (not a building family's SHADE_DARK)"
         elif fam == cm.WALL_FAMILY and i in cm.bad_walls(self.cells, self.fams):
@@ -783,7 +823,8 @@ class Editor:
         if not self.sel:
             return self.say("select an area first (draw mode Select, or Ctrl+A)")
         x0, z0, x1, z1 = self.sel
-        self.clip = [[(self.cells[z * G + x], self.fams[z * G + x]) for x in range(x0, x1 + 1)]
+        self.clip = [[(self.cells[z * G + x], self.fams[z * G + x], self.wins[z * G + x])
+                      for x in range(x0, x1 + 1)]
                      for z in range(z0, z1 + 1)]
         self.say(f"copied {x1 - x0 + 1} x {z1 - z0 + 1} cells: Ctrl+V, then click to place")
 
@@ -796,9 +837,9 @@ class Editor:
     def paste_at(self, x, z):
         self.begin()
         for dz, row in enumerate(self.clip):
-            for dx, (code, fam) in enumerate(row):
+            for dx, (code, fam, win) in enumerate(row):
                 if 0 <= x + dx < G and 0 <= z + dz < G:
-                    self.put((z + dz) * G + x + dx, code, fam)
+                    self.put((z + dz) * G + x + dx, code, fam, win)
         h, w = len(self.clip), len(self.clip[0])
         self.sel = (x, z, min(G - 1, x + w - 1), min(G - 1, z + h - 1))
         self.draw_overlay()
@@ -808,7 +849,7 @@ class Editor:
         if not self.sel:
             return self.say("select an area first (draw mode Select, or Ctrl+A)")
         x0, z0, x1, z1 = self.sel
-        old = {(x, z): (self.cells[z * G + x], self.fams[z * G + x])
+        old = {(x, z): (self.cells[z * G + x], self.fams[z * G + x], self.wins[z * G + x])
                for z in range(z0, z1 + 1) for x in range(x0, x1 + 1)}
         self.begin()
         for (x, z), v in old.items():
@@ -836,6 +877,25 @@ class Editor:
         bw = len(cm.bad_walls(self.cells, self.fams))
         self.end(f"walled {len(pts)} cells round out of bounds"
                  + (f"; {bw} wall cells still break the wall rule (Show bad colours)" if bw else ""))
+
+    def cmd_random_windows(self):
+        """Edit > Windows on a random share of buildings: each building that
+        can have them (not the perimeter wall) gets windows by chance, the
+        rest none, as one undoable change."""
+        if self.level is not None:
+            return self.say("windows are the city's: Level > Back to the city map to change them")
+        pc = simpledialog.askinteger("Random windows", "Windows on what percentage of the buildings? "
+                                     "(the others: none)", initialvalue=25, minvalue=0, maxvalue=100,
+                                     parent=self.root)
+        if pc is None:
+            return
+        wins = cm.random_windows(self.cells, self.fams, pc / 100)
+        self.begin()
+        for i, w in enumerate(wins):
+            self.put(i, self.cells[i], self.fams[i], w)
+        self.end(f"windows on {sum(wins)} of "
+                 f"{sum(cm.can_have_windows(self.cells, self.fams, i) for i in range(G * G))} buildings "
+                 "(Ctrl+Z undoes)")
 
     def cmd_bad_colours(self):
         """Flash red, for FLASH_MS, the buildings whose colour isn't a
@@ -897,8 +957,8 @@ class Editor:
             self.end()
         if not self.undo:
             return
-        for i, code, fam in reversed(self.undo.pop()):
-            self.cells[i], self.fams[i] = code, fam
+        for i, code, fam, win in reversed(self.undo.pop()):
+            self.cells[i], self.fams[i], self.wins[i] = code, fam, win
             self.paint(i)
         self.show_stats()
         self.dirty = True
@@ -1072,12 +1132,13 @@ class Editor:
         except (OSError, ValueError) as e:
             return messagebox.showerror("Can't read the level", f"{rel(path)}: {e}")
         if self.level is not None:      # (from another level: the city back)
-            self.cells, self.fams = list(self.base[0]), list(self.base[1])
-        self.base = (list(self.cells), list(self.fams))
+            self.cells, self.fams, self.wins = list(self.base[0]), list(self.base[1]), list(self.base[2])
+        self.base = (list(self.cells), list(self.fams), list(self.wins))
         for x, z, code, col in d["changes"]:
             if 0 <= x < G and 0 <= z < G:
                 self.cells[z * G + x] = code
                 self.fams[z * G + x] = None if col == lf.GROUND_IDX else col // 4
+                self.wins[z * G + x] = False    # (the game writes the code: no windows)
         self.level, self.level_path = lv, path
         self.lpal, pnote = None, ""
         ppath = lp.path_for(LEVEL_DIR, lv)
@@ -1115,7 +1176,7 @@ class Editor:
             return self.say("already on the city map")
         if not self.ask_discard():
             return
-        self.cells, self.fams = list(self.base[0]), list(self.base[1])
+        self.cells, self.fams, self.wins = list(self.base[0]), list(self.base[1]), list(self.base[2])
         self.level = self.base = self.lpal = None
         self.vpal = {m: None for m in VISION}
         self.undo, self.dirty, self.sel = [], False, None
@@ -1163,7 +1224,7 @@ class Editor:
             return
         tmp = tempfile.mkdtemp(prefix="zpolice_map_")
         js, png = os.path.join(tmp, "map.json"), os.path.join(tmp, "preview.png")
-        cm.save(js, self.city, self.name, self.cells, self.fams, self.pal_over)
+        cm.save(js, self.city, self.name, self.cells, self.fams, self.pal_over, self.wins)
         args = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "preview.py"),
                 js, str(x), str(z), "--heading", str(heading), "--height", str(height), "--out", png]
         if self.level is not None:
@@ -1216,7 +1277,7 @@ class Editor:
             return
         self.path = path
         self.city, self.name = m["city"], m["name"]
-        self.cells, self.fams = m["cells"], m["fams"]
+        self.cells, self.fams, self.wins = m["cells"], m["fams"], m["wins"]
         self.pal_over = m["palette"]
         self.level = self.base = self.sel = None
         self.undo, self.dirty = [], False
@@ -1254,9 +1315,9 @@ class Editor:
             self.save(p)
 
     def save(self, path):
-        errs = cm.validate(self.cells, self.fams, self.pal_over)
+        errs = cm.validate(self.cells, self.fams, self.pal_over, self.wins)
         try:
-            cm.save(path, self.city, self.name, self.cells, self.fams, self.pal_over)
+            cm.save(path, self.city, self.name, self.cells, self.fams, self.pal_over, self.wins)
         except OSError as e:
             messagebox.showerror("Can't save the map", str(e))
             return
@@ -1319,7 +1380,7 @@ class Editor:
             errs = lf.level_check(self.level, d, self.city_for_checks())
             what = f"Level {self.level}"
         else:
-            errs = cm.validate(self.cells, self.fams, self.pal_over)
+            errs = cm.validate(self.cells, self.fams, self.pal_over, self.wins)
             what = "The map"
         if errs:
             messagebox.showwarning("Check", "- " + "\n- ".join(errs))

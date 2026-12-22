@@ -22,6 +22,10 @@ family's SHADE_DARK, SHADE_FACE and SHADE_ROOF entries, each 0..7 (the
 fourth, fixed colours, can't be changed).  gentables.py applies them last
 (apply_palette), and keeps the palette as generated, without them, in
 maps/generated/CITYnn.pal (768 bytes, r g b each) for the editor's reset.
+"windows" (optional): 64 strings of 64 characters, "W" a building whose
+walls have windows (drawn by the Pi accelerator: bit 5 of its city_map byte,
+CELL_WINDOWS), "." none.  Only on buildings, not the perimeter wall
+(validate).  A map without it has none.
 "colours": each cell's colour family, "00".."63" (an entry of the city's
 palette: 4 colours, SHADE_DARK, SHADE_FACE, SHADE_ROOF and a fixed one), or
 ".." for a road or out of bounds.  The game stores a cell's colour as its
@@ -52,12 +56,31 @@ WALL_FAMILY = 0                         # the perimeter wall's colour family
 TERRACE_FAMILY = 62
 PAD_FAMILY = 63
 GROUND_IDX = 7                          # city_col of a road (GROUND_COL)
+CELL_WINDOWS = 0x20                     # a city_map byte's bit 5: windows (zpolice.asm)
 FORMAT = "Z-Police city map"
 VERSION = 1
 
 
 def is_building(code):
     return 1 <= code <= WALL_H
+
+
+def can_have_windows(cells, fams, i):
+    """Cell i may have windows: a building, not the perimeter wall."""
+    return is_building(cells[i]) and not is_wall(cells, fams, i % GRID, i // GRID)
+
+
+def random_windows(cells, fams, share, seed=None):
+    """Windows on about share (0..1) of the buildings that can have them,
+    chosen at random (seed: the same choice each time): GRID*GRID bools."""
+    import random
+    rng = random.Random(seed)
+    return [can_have_windows(cells, fams, i) and rng.random() < share for i in range(GRID * GRID)]
+
+
+def map_byte(code, win):
+    """A cell's city_map byte: its code, and bit 5 for windows."""
+    return code | (CELL_WINDOWS if win else 0)
 
 
 def base_cells():
@@ -170,7 +193,8 @@ def family_for(code, family):
 def load(path):
     """maps/CITYnn.json -> dict: city, name, cells (GRID*GRID codes),
     fams (GRID*GRID families, None for none, the text of a field that isn't
-    a family).  ValueError if malformed."""
+    a family), wins (GRID*GRID bools: windows), palette.  ValueError if
+    malformed."""
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
     if d.get("format") != FORMAT:
@@ -195,6 +219,12 @@ def load(path):
                 fams.append(int(t))
             else:
                 fams.append(t)          # (not a family: kept, a bad colour)
+    wins = [False] * (GRID * GRID)
+    if d.get("windows") is not None:
+        wrows = d["windows"]
+        if len(wrows) != GRID or any(len(r) != GRID or set(r) - set(".W") for r in wrows):
+            raise ValueError(f"{path}: windows: {GRID} rows of {GRID} characters, W or .")
+        wins = [ch == "W" for r in wrows for ch in r]
     palette = {}
     for k, shades in (d.get("palette") or {}).items():
         try:
@@ -206,16 +236,19 @@ def load(path):
             raise ValueError(f"{path}: palette {k!r}: a family's 3 shades, [r, g, b] each")
         palette[f] = sh
     return {"city": d.get("city", 0), "name": d.get("name", ""), "cells": cells, "fams": fams,
-            "palette": palette}
+            "wins": wins, "palette": palette}
 
 
-def save(path, city, name, cells, fams, palette=None):
+def save(path, city, name, cells, fams, palette=None, wins=None):
     rows, crows = [], []
     for z in range(GRID):
         rows.append("".join(MAP_CHARS[c] for c in cells[z * GRID:(z + 1) * GRID]))
         crows.append(" ".join(family_text(f) for f in fams[z * GRID:(z + 1) * GRID]))
     d = {"format": FORMAT, "version": VERSION, "city": city, "name": name,
          "map": rows, "colours": crows}
+    if wins and any(wins):
+        d["windows"] = ["".join("W" if w else "." for w in wins[z * GRID:(z + 1) * GRID])
+                        for z in range(GRID)]
     if palette:
         d["palette"] = {f"{f:02d}": [list(c) for c in palette[f]] for f in sorted(palette)}
     text = json.dumps(d, indent=1)
@@ -265,9 +298,12 @@ def read_generated(n, map_dir):
     return [tuple(d[i:i + 3]) for i in range(0, 768, 3)]
 
 
-def validate(cells, fams, palette=None):
+def validate(cells, fams, palette=None, wins=None):
     """The problems with a map, as messages (none: the game can use it)."""
     errs = palette_problems(palette or {})
+    nw = [(i % GRID, i // GRID) for i, w in enumerate(wins or ()) if w and not can_have_windows(cells, fams, i)]
+    if nw:
+        errs.append(f"windows on what isn't a building (or is the perimeter wall): {len(nw)} cells, e.g. {nw[0]}")
     at = lambda x, z: cells[z * GRID + x]
     # the map's edge: wall or out of bounds, so nothing can leave the map
     edge = [(x, z) for z in range(GRID) for x in range(GRID)

@@ -9,6 +9,7 @@
  * again, and what's put back needn't be one flat colour a building.
  */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "piaccel.h"
@@ -155,38 +156,126 @@ static void walk(int xa, int ya, int xb, int yb, uint8_t *t)
                                          /* (none further than the View's win_far: the Next's PI WINDOWS) */
 
 static const View *win;
+static int nv;                           /* night vision: the buildings black, outlined (fill_nv) */
 
 void fill_windows(const View *v)
 {
     win = v;
 }
 
-/* row y, x0..x1 of wall e (flat already in buf): its panes in the family's other shade */
-static void windows_row(const Entry *e, int y, int x0, int x1, uint8_t *row)
+void fill_nv(int on)
+{
+    nv = on;
+}
+
+/* One row of a wall's windows.  Each pixel's ray (camera space, Z 1) turned back to the world: across the row its
+ * components are straight lines in x, so the depth to the wall's plane t = num / d(x) and the point it meets,
+ * (along the wall u, up it yy), are exact at every WIN_STEP-th pixel and stepped in a straight line between them
+ * (where the depth changes little over the run, the panes' edges as near as makes no difference).  Where a run
+ * crosses the camera's side of the plane or the distance limit, or its depth changes faster, each of its pixels
+ * exactly.  Single precision. */
+#define WIN_STEP 8
+#define WIN_BEND 0.04f                   /* the depth changing more than this fraction over a run: each pixel
+                                          * exactly (where stepping would bend the panes' edges) */
+#define WIN_OFS 4096.0f                  /* (u + this: positive, so the int's & is a floor) */
+
+typedef struct {
+    float d0, dd, a0, da;                /* d(x) = d0 + dd x: the ray's part across the plane; a(x): along it */
+    float num, dy, ua, fh;               /* the plane's distance; the ray's rise; the camera along the wall, less
+                                          * fs, plus WIN_OFS; the top of the windows */
+    float far;
+} WinRow;
+
+/* pixel x's pane: 1 if in one (exactly) */
+static inline int pane_exact(const WinRow *w, const View *v, int x)
+{
+    float d = w->d0 + w->dd * (float)x;
+    if (d == 0)
+        return 0;
+    float t = w->num / d;
+    if (t <= 0 || t > w->far)
+        return 0;
+    float yy = (float)v->uy + t * w->dy;
+    if (yy < 0 || yy > w->fh)
+        return 0;
+    int uu = (int)(w->ua + t * (w->a0 + w->da * (float)x)) & (WIN_BAY - 1), vv = (int)yy % WIN_STOREY;
+    return uu >= WIN_U0 && uu < WIN_U1 && vv >= WIN_V0 && vv < WIN_V1;
+}
+
+/* row y, x0..x1 of wall e (flat already in buf): its panes in the family's other shade; pane[x] set for each
+ * (night vision: not drawn, pane[] outlined by fill_one) */
+static void windows_row(const Entry *e, int y, int x0, int x1, uint8_t *row, uint8_t *pane)
 {
     const View *v = win;
     int base = e->col & 0xFC;
     uint8_t wc = (uint8_t)((e->col & 3) == 1 ? base : base | 2);   /* the face shade: darker; the dark side: lighter */
-    double yc = (v->cy - y) / 128.0;     /* the ray (camera space, Z 1) -> world */
-    double dy = yc * v->cp + v->sp, z1 = -yc * v->sp + v->cp;
+    float yc = (float)(v->cy - y) / 128.0f;
+    float sy = (float)v->sy, cyw = (float)v->cyw, sp = (float)v->sp, cp = (float)v->cp;
+    float z1 = -yc * sp + cp;
+    /* dx(x) = (x - 128) / 128 cyw + z1 sy, dz(x) = -(x - 128) / 128 sy + z1 cyw */
+    float dx0 = -cyw + z1 * sy, ddx = cyw / 128.0f, dz0 = sy + z1 * cyw, ddz = -sy / 128.0f;
     int xface = e->face < 2;
-    double num = e->fw - (xface ? v->ux : v->uz);
-    for (int x = x0; x <= x1; x++) {
-        double xc = (x - 128) / 128.0;
-        double dx = xc * v->cyw + z1 * v->sy, dz = -xc * v->sy + z1 * v->cyw;
-        double d = xface ? dx : dz;
-        if (d == 0)
+    WinRow w;
+    w.d0 = xface ? dx0 : dz0;
+    w.dd = xface ? ddx : ddz;
+    w.a0 = xface ? dz0 : dx0;
+    w.da = xface ? ddz : ddx;
+    w.num = (float)(e->fw - (xface ? v->ux : v->uz));
+    w.dy = yc * cp + sp;
+    w.ua = (float)((xface ? v->uz : v->ux) - e->fs) + WIN_OFS;
+    w.fh = (float)(e->fh - WIN_TOP);
+    w.far = (float)v->win_far;
+    float uy = (float)v->uy;
+    for (int xs = x0; xs <= x1; xs += WIN_STEP) {
+        int xe = xs + WIN_STEP;          /* (the run's end, exact: the next run's start) */
+        int n = xe <= x1 ? WIN_STEP : x1 - xs + 1;
+        float da = w.d0 + w.dd * (float)xs, db = w.d0 + w.dd * (float)xe;
+        float ta = da != 0 ? w.num / da : -1, tb = db != 0 ? w.num / db : -1;
+        if (ta <= 0 || tb <= 0 || ta > w.far || tb > w.far ||
+            fabsf(ta - tb) > WIN_BEND * (ta < tb ? ta : tb)) {
+            for (int x = xs; x < xs + n; x++)   /* (the plane's edge, or the limit, in the run, or the depth
+                                                 * changing too fast to step: each exactly) */
+                if (pane_exact(&w, v, x)) {
+                    pane[x] = 1;
+                    if (!nv)
+                        row[x] = wc;
+                }
             continue;
-        double t = num / d;              /* (the depth: the ray's Z is 1) */
-        if (t <= 0 || t > v->win_far)
-            continue;
-        double yy = v->uy + t * dy;
-        if (yy < 0 || yy > e->fh - WIN_TOP)
-            continue;
-        double u = (xface ? v->uz + t * dz : v->ux + t * dx) - e->fs;
-        int uu = (int)floor(u) & (WIN_BAY - 1), vv = (int)yy % WIN_STOREY;
-        if (uu >= WIN_U0 && uu < WIN_U1 && vv >= WIN_V0 && vv < WIN_V1)
-            row[x] = wc;
+        }
+        float ua = w.ua + ta * (w.a0 + w.da * (float)xs), ub = w.ua + tb * (w.a0 + w.da * (float)xe);
+        float ya = uy + ta * w.dy, yb = uy + tb * w.dy;
+        float du = (ub - ua) / WIN_STEP, dv = (yb - ya) / WIN_STEP;
+        for (int x = xs; x < xs + n; x++, ua += du, ya += dv) {
+            if (ya < 0 || ya > w.fh)
+                continue;
+            int uu = (int)ua & (WIN_BAY - 1), vv = (int)ya % WIN_STOREY;
+            if (uu >= WIN_U0 && uu < WIN_U1 && vv >= WIN_V0 && vv < WIN_V1) {
+                pane[x] = 1;
+                if (!nv)
+                    row[x] = wc;
+            }
+        }
+    }
+}
+
+/* night vision: a line in colour c (Bresenham), its pixels e's */
+static void nv_line(int xa, int ya, int xb, int yb, uint8_t c, uint16_t who, uint8_t *buf, uint16_t *owner)
+{
+    int dx = abs(xb - xa), dy = -abs(yb - ya), sx = xa < xb ? 1 : -1, sy = ya < yb ? 1 : -1, err = dx + dy;
+    for (;;) {
+        buf[ya * 256 + xa] = c;
+        owner[ya * 256 + xa] = who;
+        if (xa == xb && ya == yb)
+            return;
+        int e2 = 2 * err;
+        if (e2 >= dy) {
+            err += dy;
+            xa += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            ya += sy;
+        }
     }
 }
 
@@ -212,15 +301,35 @@ static void fill_one(const Entry *e, int view_h, uint8_t col, uint16_t who, uint
         else
             walk(xb, yb, xa, ya, TB);
     }
+    static uint8_t pane[256], above[256];   /* this row's pane pixels, and the row above's (night vision) */
+    int panes = win && e->face >= 0;
+    if (panes && nv)
+        memset(above, 0, sizeof above);
     for (int y = lo; y <= y1; y++) {
         int a = TA[y], b = TB[y];
         int l = a < b ? a : b, r = a < b ? b : a;
-        memset(buf + y * 256 + l, col, (size_t)(r - l + 1));
-        if (win && e->face >= 0)
-            windows_row(e, y, l, r, buf + y * 256);
+        uint8_t *row = buf + y * 256;
+        memset(row + l, col, (size_t)(r - l + 1));
+        if (panes) {
+            if (nv)
+                memset(pane, 0, sizeof pane);
+            windows_row(e, y, l, r, row, pane);
+            if (nv) {                    /* each pane's outline: where it starts or ends, across or down */
+                for (int x = l; x <= r; x++)
+                    if (pane[x] != (x > l ? pane[x - 1] : 0) || pane[x] != above[x])
+                        row[x] = NV_WIN;
+                memcpy(above, pane, sizeof above);
+            }
+        }
         for (int x = l; x <= r; x++)
             owner[y * 256 + x] = who;
     }
+    if (nv)                              /* the face's own edges (not those the clipping made) */
+        for (int k = 0; k < n && k < MAXV; k++)
+            if (!(e->cut >> k & 1)) {
+                int j = (k + 1) % n;
+                nv_line(e->pts[k][0], e->pts[k][1], e->pts[j][0], e->pts[j][1], NV_EDGE, who, buf, owner);
+            }
 }
 
 void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *owner)
@@ -230,7 +339,8 @@ void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *ow
         const Entry *e = &f->e[k];
         if (e->kind != E_POLY)
             continue;
-        fill_one(e, view_h, (grey >= 0 && e->roof) ? (uint8_t)grey : e->col, (uint16_t)(k + 1), buf, owner);
+        fill_one(e, view_h, nv ? NV_FACE : (grey >= 0 && e->roof) ? (uint8_t)grey : e->col, (uint16_t)(k + 1), buf,
+                 owner);
     }
 }
 

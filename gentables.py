@@ -139,7 +139,8 @@ lines.append("")
 #   +16  16   (reserved, 0)
 #   +32  512  Layer 2 palette: 256 RRRGGGBB / low-blue-bit pairs
 #   +544 4096 city_col
-#   +4640 4096 city_map
+#   +4640 4096 city_map: the cell codes, bit 5 (CELL_WINDOWS) set on a
+#             building whose walls have windows (the map's "windows")
 # ZPDATA/LEVELnn.ZPL (nn = 01..):
 #   +0   4    "ZPLV"
 #   +4   1    format version (2)
@@ -533,6 +534,8 @@ def write_data(name, data):
 #     heights 1-15, P the landing pad, T its terrace, X out of bounds)
 #   COLOURS, then 64 lines of 64 two-character fields (space separated):
 #     the cell's colour family "00".."63", or ".." for a road (GROUND_IDX)
+#   WINDOWS, then 64 lines of 64 characters: "W" a building with windows
+#     (city_map bit 5), "." none
 #   END
 # LEVELnn.TXL:
 #   LEVEL n / CITY n / NAME name / ZOMBIES n / WAVES n / FAST n /
@@ -566,11 +569,14 @@ def city_text(n, name, tod, sky, pal, col, city):
             "MAP"]
     for z in range(GRID):
         row = city[z * GRID:(z + 1) * GRID]
-        assert all(v <= VOID_CODE for v in row)
-        out.append("".join(MAP_CHARS[v] for v in row))
+        assert all(v & ~citymap.CELL_WINDOWS <= VOID_CODE for v in row)
+        out.append("".join(MAP_CHARS[v & ~citymap.CELL_WINDOWS] for v in row))
     out += ["", "; each cell's colour family (.. = road)", "COLOURS"]
     for z in range(GRID):
         out.append(" ".join(col_text(c) for c in col[z * GRID:(z + 1) * GRID]))
+    out += ["", "; W: a building with windows (city_map bit 5)", "WINDOWS"]
+    for z in range(GRID):
+        out.append("".join("W" if v & citymap.CELL_WINDOWS else "." for v in city[z * GRID:(z + 1) * GRID]))
     out += ["END", ""]
     return "\n".join(out)
 
@@ -615,6 +621,14 @@ def city_from_text(text):
         f = ln[i + 1 + z].split()
         assert len(f) == GRID, z
         col += [col_value(t) for t in f]
+    i += 1 + GRID
+    assert ln[i] == "WINDOWS"
+    for z in range(GRID):
+        row = ln[i + 1 + z]
+        assert len(row) == GRID and not set(row) - set(".W"), (z, row)
+        for x, ch in enumerate(row):
+            if ch == "W":
+                city[z * GRID + x] |= citymap.CELL_WINDOWS
     assert ln[i + 1 + GRID] == "END"
     hdr = b"ZPCY" + bytes((1, n)) + name.ljust(8).encode() + pal_pair(sky) + bytes(16)
     return n, hdr + b"".join(pal_pair(c) for c in pal) + bytes(col) + bytes(city)
@@ -659,15 +673,15 @@ def city_layout(n, name, s_map, s_rat, s_col):
         citymap.save(path, n, name, city, fams)
         print(f"wrote {path} (generated: edit it with tools/map_editor.py)")
     m = citymap.load(path)
-    errs = citymap.validate(m["cells"], m["fams"], m["palette"])
+    errs = citymap.validate(m["cells"], m["fams"], m["palette"], m["wins"])
     if errs:
         raise SystemExit(f"{path}: the map can't be used:\n  " + "\n  ".join(errs))
-    city = m["cells"]
+    city = [citymap.map_byte(c, w) for c, w in zip(m["cells"], m["wins"])]   # (bit 5: windows)
     city_maps[n] = (m["cells"], m["fams"])     # (the level files' checks)
     city_palettes[n] = m["palette"]            # (shades set by hand)
     col = [GROUND_IDX if f is None else citymap.city_col(f)
            for f in (citymap.family_for(c, f) for c, f in zip(m["cells"], m["fams"]))]
-    assert all(citymap.is_bld_col(k) for c, k in zip(city, col) if citymap.is_building(c))
+    assert all(citymap.is_bld_col(k) for c, k in zip(m["cells"], col) if citymap.is_building(c))
     return city, col
 
 for n, (name, tod, sky, (s_map, s_rat, s_col, s_pal)) in enumerate(CITIES, 1):

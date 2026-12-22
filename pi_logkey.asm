@@ -82,7 +82,8 @@ plog_shown:
 
 ; The game's side of it, to the Pi's shell for the file (pi_getlog.asm: zpgame):
 ; pi_cfg_fill, quiet; the frames the Pi did, those it missed; then from the
-; mailbox, the settings sent and the Pi's last frame's ms, frames, errors
+; mailbox, the settings sent and the Pi's last frame's ms, frames, errors;
+; the vision modes owned (VIS_*), their palettes loaded (vis_ok), the mode
 pk_game:
         nextreg OCC_MMU,PAGE_PIACCEL
         ld hl,(PI_MB+PIMB_CFG_QUIET)    ; (quiet, fill)
@@ -139,12 +140,23 @@ pk_nums:
         db 2
         dw pk_stats+4
         db 2
+        dw vision_owned                 ; the vision modes: owned (VIS_* bits),
+        db 1
+        dw vis_ok                       ;   the level's palettes loaded (1),
+        db 1
+        dw vision_mode                  ;   and the one in use; if the
+        db 1                            ;   palettes aren't there, why
+        dw vis_why                      ;   (vis_load: 1 open or read, with
+        db 1                            ;   the error; 2 the size, read;
+        dw vis_code                     ;   3 the header)
+        db 2
 PK_NUMS         equ ($-pk_nums)/3
         ASSERT PIMB_CFG_FILL == PIMB_CFG_QUIET+1
 pk_sent:        dw 0
 pk_stats:       ds 6
 t_game:         db "echo 'GAME: MARK "
-t_mark:         db "-; FILL, QUIET; SENT FILL, QUIET; PI FRAMES, MISSED; PI MS, FRAMES, ERRORS: ", 0
+t_mark:         db "-; FILL, QUIET; SENT FILL, QUIET; PI FRAMES, MISSED; PI MS, FRAMES, ERRORS; "
+                db "VISION OWNED, PALETTES, MODE, WHY NOT, CODE: ", 0
 t_game_end:     db "' > /ram/zpgame", 13, 0
 
 t_results:      dw t_saved_d, t_saved, t_no_times, t_no_pi, t_no_gather, t_no_file, t_no_write, t_lost

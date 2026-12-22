@@ -108,6 +108,8 @@ PIMB_LIST_LEN   equ 52          ; DW the list's bytes       Pi
 PIMB_STATS      equ 54          ; DW ms, frames, errors, polygons   Pi
 PIMB_HTAB       equ 64          ; htab, the 32 heights      Z80, each frame
                                 ; (in bank 5, which the Pi can't read)
+PIMB_VISION     equ 128         ; vision_mode: the Pi draws night vision green  Z80, each frame
+                                ; as outlines
 PIMB_CFG_WIN    equ 136         ; PI WINDOWS: walls' windows to so many cells, 0 none  Z80
 PIMB_CFG_SEQ    equ 137         ; the settings' count: + 1 each level  Z80
 PIMB_CFG_UP     equ 138         ; DW the SPI clock, Next to Pi (the Pi
@@ -222,6 +224,7 @@ pi_cfg_win:     db 3            ; the Pi drawing: its buildings' walls with
                                 ; windows to this many cells away (1-9), 0 none
                                 ; (PIMB_CFG_WIN, sent with the rest)
         ASSERT PIMB_CFG_WIN >= PIMB_HTAB + HTAB_SIZE && PIMB_CFG_WIN < PIMB_CFG_SEQ
+        ASSERT PIMB_VISION >= PIMB_HTAB + HTAB_SIZE && PIMB_VISION < PIMB_CFG_WIN
         ASSERT pi_cfg_down == pi_cfg_up + 2 && pi_cfg_quiet == pi_cfg_up + 4
         ASSERT pi_cfg_fill == pi_cfg_up + 5
         ASSERT PIMB_CFG_DOWN == PIMB_CFG_UP + 2 && PIMB_CFG_QUIET == PIMB_CFG_UP + 4
@@ -340,6 +343,8 @@ pi_begin:
         ldir
         ld a,(view_r)
         ld (PI_MB+PIMB_VIEW_R),a
+        ld a,(vision_mode)              ; (night vision green: the Pi's
+        ld (PI_MB+PIMB_VISION),a        ;   buildings black, outlined)
         ld a,(pi_seq)
         inc a
         ld (pi_seq),a

@@ -43,6 +43,7 @@ void accel_init(PiAccel *a, PiDebug *d, void (*log)(const char *))
     a->grey_roofs = 0;
     a->windows = 1;
     a->win_force = -1;
+    a->last_vision = -1;
     a->win_far = WIN_FAR_DEFAULT;
     a->win_far_set = 0;
     a->own_trig = 1;
@@ -510,11 +511,23 @@ static PollResult stage_a(PiAccel *a, const Header *h, int seq)
         int sky = view.horizon + ((h->flags & FLAG_WALL) ? 1 : 0);
         if (sky > h->view_h)
             sky = h->view_h;
-        memset(buf, h->sky, (size_t)sky * 256);
+        int nvw = h->vision == VM_NV_GREEN && (h->flags & FLAG_WALL);  /* (night vision: the wall above the
+                                                                        * horizon black, as its near cells) */
+        memset(buf, nvw ? NV_FACE : h->sky, (size_t)sky * 256);
         memset(buf + sky * 256, h->ground, (size_t)(h->view_h - sky) * 256);
         city_dots(&view, &city, h->dot_r, h->dot, buf);
     }
     fill_windows(view.win_far > 0 ? &view : NULL);
+    fill_nv(a->fill && h->vision == VM_NV_GREEN);   /* (night vision, green: the buildings as outlines) */
+    if (h->vision != a->last_vision) {   /* (a change of vision mode: in the log, quiet or not) */
+        static const char *const names[] = {"normal", "night vision green (the Pi drawing: outlines)",
+                                            "night vision monochrome", "thermal"};
+        char msg[80];
+        snprintf(msg, sizeof msg, "vision: %s", h->vision < 4 ? names[h->vision] : "?");
+        if (a->last_vision >= 0 || h->vision)
+            say(a, msg);
+        a->last_vision = h->vision;
+    }
     fill_frame(&bframe, h->view_h, a->fill ? grey : -1, buf, owner);
     a->t_maths = now_ms() - a->t0;
     a->t_send = 0;

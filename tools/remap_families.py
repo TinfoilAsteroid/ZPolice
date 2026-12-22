@@ -57,7 +57,7 @@ def main():
         print(f"{os.path.relpath(p, ROOT)}: {moved} buildings moved onto families "
               f"01..{cm.BLD_FAMILIES - 1:02d} ({len({f for f, _ in used})} families folded)")
         if moved and not dry:
-            cm.save(p, n, m["name"], m["cells"], fams, m["palette"])
+            cm.save(p, n, m["name"], m["cells"], fams, m["palette"], m["wins"])
     for p in sorted(glob.glob(os.path.join(ROOT, "levels", "LEVEL*.TXL"))):
         d = lf.read(p)
         pal = pals.get(d["cn"])

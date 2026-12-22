@@ -48,6 +48,7 @@ TRIG = 44               # Z80, each frame: sin_y, cos_y, sin_p, cos_p, S7.8
 LIST_LEN = 52           # Pi: DW the list's bytes, its end mark included
 STATS = 54              # Pi: DW ms, DW frames, DW errors, DW polygons
 HTAB = 64               # Z80, each frame: htab, the 32 building heights (bank 5, where it is, is out of the Pi's reach)
+VISION = 128            # Z80, each frame: vision_mode (pi/c: night vision green drawn as outlines)
 CFG_WIN = 136           # Z80, with the settings: PI WINDOWS, the walls' windows to so many cells, 0 none (pi/c)
 CFG_SEQ = 137           # Z80, each level: the settings' count (pi_level), then the settings:
 CFG_UP = 138            # DW the SPI clock reading the Next, MHz 8.8 (pi/c)

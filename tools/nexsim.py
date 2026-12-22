@@ -611,7 +611,9 @@ class Cpu:
             if fn == 0x9B:                              # F_CLOSE
                 f.close(); del self.esx_files[A]; ok(0)
             elif fn == 0x9D:                            # F_READ
-                data = f.read(bc)
+                cap = getattr(self, "esx_read_max", None)  # (a real Next may return fewer: as far as a
+                n = bc if not cap else min(bc, cap - f.tell() % cap)   # boundary every cap bytes)
+                data = f.read(n)
                 for i, v in enumerate(data): self.wr((self.ix + i) & 0xFFFF, v)
                 set_bc(len(data)); ok()
             elif fn == 0x9E:                            # F_WRITE

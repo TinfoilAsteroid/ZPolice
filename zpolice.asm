@@ -186,10 +186,14 @@ GRID            equ 64          ; the city is GRID x GRID tiles (gentables.py)
 ; A city_map byte: bits 0-4 the cell code (0 road, 1-15 building height
 ; level, PAD_CODE, TERRACE_CODE, VOID_CODE: out of bounds), bit 6 set while a human waits in the cell
 ; (human.asm, hum_flags), bit 7 while a zombie or special monster stands in
-; it (zombie.asm, zflags; its type is in its record).  Bit 5 is free.  So
-; every reader masks with CELL_CODE before testing for road or a code.
+; it (zombie.asm, zflags; its type is in its record).  Bit 5 (CELL_WINDOWS)
+; set on a building whose walls have windows, from the map (gentables.py:
+; the map's "windows"), drawn only by the Pi accelerator.  So every reader
+; masks with CELL_CODE before testing for road or a code.
 CELL_CODE       equ %00011111
 CELL_FLAGS      equ %11100000       ; (the marks, kept when the code changes)
+CELL_WINDOWS_B  equ 5
+CELL_WINDOWS    equ 1<<CELL_WINDOWS_B
 CELL_HUMAN_B    equ 6
 CELL_ZOMBIE_B   equ 7
 CELL_HUMAN      equ 1<<CELL_HUMAN_B
@@ -3042,6 +3046,9 @@ VM_MODES        equ 4                   ;   of vision_owned
         ASSERT VIS_THERMAL == 1<<(VM_THERMAL-1)
 vision_mode: db VM_NORMAL
 vis_ok:     db 0                        ; 1: this level's vision palettes loaded
+vis_why:    db 0                        ;   if not, why (vis_load: 1 the file
+vis_code:   dw 0                        ;   couldn't be opened or read, the
+                                        ;   error; 2 its size; 3 its header)
 boost_fitted: db 0                      ; 1: the booster module (salvage)
 boost_fuel: db 0                        ; its fuel, 0..BOOST_FUEL_MAX
 boost_on:   db 0                        ; 1: boosting (speed BOOST_SPEED)
