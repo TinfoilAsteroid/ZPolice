@@ -41,6 +41,10 @@ void accel_init(PiAccel *a, PiDebug *d, void (*log)(const char *))
     a->strips = 1;
     a->delta = 1;
     a->grey_roofs = 0;
+    a->windows = 1;
+    a->win_force = -1;
+    a->win_far = WIN_FAR_DEFAULT;
+    a->win_far_set = 0;
     a->own_trig = 1;
     a->turn_frames = TURN_FRAMES;
     a->quiet_frames = QUIET_FRAMES;
@@ -115,6 +119,7 @@ static int check_header(PiAccel *a, const Header *h)
 static int setup_view(PiAccel *a, const Header *h, int copy)
 {
     view_init(&view, h, a->own_trig);
+    view.win_far = a->fill && a->windows ? a->win_far : 0;    /* (the walls near enough have windows) */
     int g = h->grid;
     int j0 = view.cz - view.r - 1, j1 = view.cz + view.r + 1;
     if (j0 < 0)
@@ -509,6 +514,7 @@ static PollResult stage_a(PiAccel *a, const Header *h, int seq)
         memset(buf + sky * 256, h->ground, (size_t)(h->view_h - sky) * 256);
         city_dots(&view, &city, h->dot_r, h->dot, buf);
     }
+    fill_windows(view.win_far > 0 ? &view : NULL);
     fill_frame(&bframe, h->view_h, a->fill ? grey : -1, buf, owner);
     a->t_maths = now_ms() - a->t0;
     a->t_send = 0;
@@ -646,6 +652,10 @@ PollResult accel_poll(PiAccel *a)
             a->d->write_hz = (uint32_t)(down * 1000000.0 / 256);
         a->grey_roofs = raw[MB_CFG_FILL] != 0 && !a->true_roofs;  /* (the Pi drawing: its roofs mid grey, to see
                                                                    * it is; --true-roofs: not) */
+        int wc = raw[MB_CFG_WIN];         /* PI WINDOWS: to so many cells; 0 none */
+        a->windows = a->win_force >= 0 ? a->win_force : wc != 0;
+        if (!a->win_far_set && wc)
+            a->win_far = wc * CELL;
         int fill = raw[MB_CFG_FILL] != 0;
         a->compare = raw[MB_CFG_FILL] == 2 && a->cull;
         a->quiet = raw[MB_CFG_QUIET] != 0 && !a->compare;   /* (comparing is for its log) */
@@ -653,10 +663,13 @@ PollResult accel_poll(PiAccel *a)
         a->st_skip = TURN_SKIP;
         stat_clear(a);
         char msg[200];
-        snprintf(msg, sizeof msg, "settings: reading at %.2f MHz, writing at %.2f MHz, %s, %s",
+        char wins[60] = "no windows";
+        if (a->windows)
+            snprintf(wins, sizeof wins, "windows to %d units (%.1f cells)", a->win_far, a->win_far / (double)CELL);
+        snprintf(msg, sizeof msg, "settings: reading at %.2f MHz, writing at %.2f MHz, %s, %s, %s",
                  a->d->read_hz / 1e6, a->d->write_hz / 1e6, a->quiet ? "quiet" : "logging",
                  a->compare ? "comparing: the Pi drawing the view, then its maths only, by turns"
-                 : fill ? "the Pi drawing the view" : "the Next drawing");
+                 : fill ? "the Pi drawing the view" : "the Next drawing", wins);
         say(a, msg);                     /* (quiet or not: an empty log is a Pi that never met the game) */
         if (a->cull)                     /* (drawing changes hands: the mark below, frames by the old one let go) */
             a->fill = fill;

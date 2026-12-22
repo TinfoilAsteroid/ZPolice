@@ -13,7 +13,6 @@
 #define CELL_ZOMBIE 0x80
 #define SHADE_FACE 1
 #define SHADE_ROOF 2
-#define CELL 256                         /* world units a cell */
 #define WALK_R 320                       /* WALK_TRY's margin */
 #define BLD_R 256                        /* draw_bld's cull radius */
 #define SCREEN_W 256
@@ -224,11 +223,12 @@ static Entry *add(Frame *f)
     return &f->e[f->n++];
 }
 
-static void emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
+static Entry *emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
 {
     Entry *e = add(f);
     if (!e)
-        return;
+        return NULL;
+    e->face = -1;
     e->kind = E_POLY;
     e->col = (uint8_t)col;
     e->roof = (uint8_t)roof;
@@ -249,6 +249,7 @@ static void emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
     e->y0 = (uint8_t)y0;
     e->y1 = (uint8_t)y1;
     f->polys++;
+    return e;
 }
 
 /* The screen rectangle of the box xa..xb, ya..yb, za..zb, into (lo, hi) as (x0, y0, x1, y1), widened; the
@@ -271,6 +272,23 @@ void box_rect(const View *v, double xa, double xb, double ya, double yb, double 
         if (x + FIG_PX > r[2]) r[2] = x + FIG_PX;
         if (y + FIG_PX > r[3]) r[3] = y + FIG_PX;
     }
+}
+
+/* 1 if wall f (0 -X, 1 +X, 2 -Z, 3 +Z) of the cell x0..x1, z0..z1 comes within v->win_far of the camera, across
+ * the ground: a wall further off has no windows (its panes a few pixels, shimmering, and costly) */
+static int near_face(const View *v, int f, int x0, int x1, int z0, int z1)
+{
+    if (v->win_far <= 0)
+        return 0;
+    double dx, dz;
+    if (f < 2) {
+        dx = (f ? x1 : x0) - v->ux;
+        dz = v->uz < z0 ? z0 - v->uz : v->uz > z1 ? v->uz - z1 : 0;
+    } else {
+        dz = (f == 3 ? z1 : z0) - v->uz;
+        dx = v->ux < x0 ? x0 - v->ux : v->ux > x1 ? v->ux - x1 : 0;
+    }
+    return dx * dx + dz * dz <= v->win_far * v->win_far;
 }
 
 static void building(const View *v, const City *c, int i, int j, int byte, Frame *o)
@@ -342,7 +360,16 @@ static void building(const View *v, const City *c, int i, int j, int byte, Frame
             for (int k = 0; k < n; k++)
                 project(v, poly[k].p, poly[k].on, pts[k]);
         }
-        emit(o, cols[f], f == 4, (const uint8_t (*)[2])pts, n);
+        int bld = (byte & CELL_CODE) <= 15;     /* (a building: not the pad or the terraces) */
+        Entry *e = emit(o, cols[f], f == 4 && bld, (const uint8_t (*)[2])pts, n);   /* (a roof: a building's; the
+                                                  * pad's and the terraces' keep their colours, grey or not) */
+        if (e && f < 4 && bld && !wall && near_face(v, f, x0, x1, z0, z1)) {   /* its walls may have windows
+                                                                                 * (fill_windows) */
+            e->face = (int8_t)f;
+            e->fw = (int16_t)(f == 0 ? x0 : f == 1 ? x1 : f == 2 ? z0 : z1);
+            e->fs = (int16_t)(f < 2 ? z0 : x0);
+            e->fh = (int16_t)h;
+        }
     }
 }
 

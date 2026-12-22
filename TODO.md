@@ -137,6 +137,20 @@ edges a pixel out).
 - [ ] On hardware: the deploy against the real AlpineNext (its shell on the
   UART at start-up, the prompt, stty, busybox's base64 / md5sum / pgrep;
   how long it takes the Pi to boot, so the Pi is up before the game).
+- [ ] **Start-up: a "LOADING TO PI" message, and the Pi checked first**
+  (pi_deploy.asm, pi_uart.asm). Now `pi_deploy` tries each of AlpineNext's 8
+  UART speeds for the shell (about 0.8 s with no Pi), then uploads with only
+  the border's colours as progress, and `pi_deploy_again` tries again at each
+  level's start (the Pi takes 20-30 s to boot).
+  - Show "LOADING TO PI" (and how far: the chunks sent of PIUP.ZPD) while it
+    uploads, and say so when the Pi isn't there, isn't ready yet, or failed.
+  - Before uploading, check the Pi is present and ready: the hardware first
+    (is anything on the accelerator header? the Pi debug interface's version
+    and capabilities, as piaccel reads them, or the UART), then the shell up
+    and answering. Only then send PIVER.ZPD and PIUP.ZPD.
+  - No Pi hardware: skip the upload at once (no speed search, no wait), and
+    don't look again at each level's start. A Pi there but still booting:
+    look again later as now.
 - [x] (2026-12-01) The Pi draws the fills (pi/c): the polygons into the
   shadow Layer 2 (rows 0-127), the Z80 only the figures and the polygons
   over them (docs/PIACCEL.md, "The Pi filling the polygons"); pixel for
@@ -438,46 +452,48 @@ F1 to F7 are done (F5 and F7 measured, F4 the sights as sprites too): see DONE.m
 (25.1-27.5), no errors**, so the Pi drawing stays the default (docs/PIACCEL.md).
 What's left:
 
-- [ ] **F8. A third Layer 2 buffer (not needed now: F1 found the link isn't the limit).**
+- [ ] **F8. A third Layer 2 buffer (with windows, F25, it may be needed: measure first).**
   2 MB has room for 6 more pages (194-199 look free: check). The Pi sends the
   next view while the Next draws the figures on this one, so a frame takes the
   longer of the two, not their sum. *Gain:* ~5-8 ms a frame, for up to a frame
   more lag on the controls: to be judged by flying it. *Effort:* medium.
+  - **What it takes** (looked at 2026-12-21): the Next would post frame N+1's
+    camera, then draw frame N's lists into the buffer the Pi finished last
+    frame and flip it, then run N+1's logic, while the Pi draws N+1 into the
+    third buffer. So: two sets of lists in the mailbox (the Pi writes one
+    while the Z80 reads the other), three buffer copies on the Pi, `pi_valid`
+    and the dirty boxes for three, and what's drawn after the lists (the
+    bolt, the storm, the shots) from frame N's camera, not N+1's. It only
+    pays when the Pi's view takes longer than the Next's logic (~3-5 ms):
+    with windows when turning, perhaps; without them (5 ms against 9) no.
 - [ ] **F9. The Pi draws the figures into the view.** The graphics
   (67 pages, 536K) read once over the link, ~1.1 s at 4 MHz, or sent with the
   program. Then no figure blits and no polygons redrawn over them, but the
   figures move after the buildings are drawn, so their areas are sent last.
   *Gain:* another ~1.5-3 ms. *Effort:* large.
 
-- [ ] **F25. Windows on the buildings, textured by the Pi** (a feature, not a
-  saving: it's here for what it costs). Only with the Pi drawing the view:
-  with the Pi's maths, or no Pi, the Z80 would have to fill them, too slowly.
-  Tried in a scratch copy of pi/c (perspective-correct windows 32 x 40 units,
-  none on the level's walls, left out where far off), sent through the delta
-  in the emulator:
-
-  | Scene | Flat, at 11 MHz | Windows |
-  |---|---|---|
-  | Level 10, hovering | 7.8 ms | 7.8 ms |
-  | Level 10, forward | 9.1 ms | 9.5 ms |
-  | Level 10, turning | 18.9-20.9 ms | 21.1-22.9 ms |
-  | Level 40, hovering, forward | 2.9, 6.4 ms | the same |
-  | Level 40, turning | 10.5-12.1 ms | 13.2-13.9 ms |
-
-  64 x 64 windows cost about the same. The whole view (32K, ~24 ms) is the
-  most it can ever be.
-  *Cost:* ~2-3 ms of link turning, and the Pi's own time (a guess: 2-3 ms on a
-  Pi Zero worked out for each pixel, under 1 ms stepped along the row). A
-  turning frame ~36 to ~38-40 ms (28 to 25-26 fps). *Effort:* medium.
-  - **To solve first:** the Z80 fills 3-5 polygons again in nearly every frame,
-    over the figures behind them (`encode_figs`), and flat: the windows would
-    vanish there, and the Pi's copy of the buffer would be wrong. Send textured
-    patches instead, only what covers the figures' rectangles (a guess: 1-2 ms
-    of link, less the Z80's fills saved). F9 would do away with it too.
-  - **It undoes F3 (done 2026-12-20):** turning in level 10 the changed runs go from ~850-900 to
-    ~3,500-3,600 a frame (~2,700 with 64 x 64 windows), ~13-20 ms of Z80
-    filling. With windows, F4 and F8 are the ones to do: they work with any
-    picture.
+- [x] (2026-12-21) **F25. Windows on the buildings** (docs/PIACCEL.md, "Windows on the
+  buildings"). First real-Next run (2026-12-21): frames 23.5-37.1 ms against
+  9.6 flat, the Pi 20-28 ms (buildings 7-12, view 10-17), 2,500-5,700 view
+  bytes a frame. So (2026-12-22): panes half as many each way and half as wide
+  again (a bay of 64, a storey of 80, panes 24 x 18; about a third of the pane
+  pixels), only on walls within PI WINDOWS cells (key 9's menu: OFF, 1-9,
+  default 3; `--win-far N` on the Pi), and spidev's refused groups fixed (kept
+  under its 4K with each transfer rounded to 128; a refusal falls back for that
+  group only). Still to do: measure again on a real Next (PI WINDOWS at 3,
+  then 1-2, then OFF), then decide on F8.
+- [ ] **Windows per building: bit 5 of city_map** (free: zpolice.asm's notes on
+  CELL_CODE). Set, the building has windows on the Pi; clear, flat walls (the
+  pad and the terraces never). Keep it when the code changes (CELL_FLAGS has
+  it already), carry it to the Pi (accel.c's map copy keeps bits 0-5; city.c
+  to test it), and update the map editor to set and show it, and the level
+  files and gentables to carry it.
+- [ ] **Buildings' lighting: the nearer face(s) not always the lighter.** The
+  rule (city.asm, and city.c's `building`): with an X and a Z side both seen,
+  the one seen less squarely (the smaller distance across) is darker; the
+  user sees it pick inconsistently. Review the rule in both, against
+  pictures from several headings, and whether the roof and the sides should
+  depend on the heading rather than the distances.
 
 ### B. The game's logic and the HUD (every build)
 
@@ -576,7 +592,8 @@ with the Pi drawing, 26.2 with its maths; after F5 and F7: 10.0 and 17.0.
 
 ### Suggested order
 
-1. If windows (F25) are wanted, F8 with them.
+1. F25's windows (now fewer, and only near) measured on a real Next at PI
+   WINDOWS 3, 1-2 and OFF; F8 if they make the Next wait for the Pi.
 2. F12 and F13 for the frames without a Pi.
 3. Without the Pi: F17, F18, F19, then F20-F24 as wanted.
 4. F8 and F9 only if the numbers still call for them.

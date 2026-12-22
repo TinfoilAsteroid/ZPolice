@@ -77,7 +77,10 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n)
 /* ---- writes sent together: each still its own chip select ---- */
 #define QUEUE_MAX 16
 static uint8_t qb[MAX_TRANSFER];
-static size_t q_n[QUEUE_MAX], q_len;
+#define Q_ALIGN 128                      /* spidev rounds each transfer in one call up to the DMA alignment (64 or
+                                          * 128 bytes on ARM) before checking the total against its 4096 bufsiz */
+#define Q_COST(n) (((n) + Q_ALIGN - 1) & ~(size_t)(Q_ALIGN - 1))
+static size_t q_n[QUEUE_MAX], q_len, q_cost;
 static int q_count;
 
 int dbg_flush(PiDebug *d)
@@ -105,11 +108,11 @@ int dbg_flush(PiDebug *d)
 int dbg_queue_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n)
 {
     if (!q_count)
-        q_len = 0;
-    if ((q_count == QUEUE_MAX || q_len + n + 6 > sizeof qb) && dbg_flush(d))
+        q_len = q_cost = 0;
+    if ((q_count == QUEUE_MAX || q_len + n + 6 > sizeof qb || q_cost + Q_COST(n + 6) > sizeof qb) && dbg_flush(d))
         return -1;
     if (!q_count)
-        q_len = 0;
+        q_len = q_cost = 0;
     if (n + 6 > sizeof qb)
         return dbg_write_sram(d, addr, data, n);
     addr6(CMD_SRAM_W, addr, n);
@@ -117,6 +120,7 @@ int dbg_queue_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n)
     memcpy(qb + q_len + 6, data, n);
     q_n[q_count++] = n + 6;
     q_len += n + 6;
+    q_cost += Q_COST(n + 6);
     return 0;
 }
 

@@ -263,7 +263,7 @@ def test_mailbox_layout_matches():
                  "PI_LIST_PARTS": mb.LIST_PARTS, "PI_LIST_LINE": mb.LIST_LINE, "PI_LIST_SPANS": mb.LIST_SPANS,
                  "PI_FILL_MARK": mb.FILL_MARK, "PI_DOTS_MARK": mb.DOTS_MARK, "PI_LIST_STRIP": mb.LIST_STRIP,
                  "PI_LIST_DOTS": mb.LIST_DOTS, "PIMB_CFG_SEQ": mb.CFG_SEQ, "PIMB_CFG_UP": mb.CFG_UP,
-                 "PIMB_CFG_DOWN": mb.CFG_DOWN, "PIMB_CFG_QUIET": mb.CFG_QUIET, "PIMB_CFG_FILL": mb.CFG_FILL,
+                 "PIMB_CFG_DOWN": mb.CFG_DOWN, "PIMB_CFG_QUIET": mb.CFG_QUIET, "PIMB_CFG_FILL": mb.CFG_FILL, "PIMB_CFG_WIN": mb.CFG_WIN,
                  "PIMB_MODE": mb.MODE, "PIMB_CLEARED": mb.CLEARED, "PIMB_DIRTY_PAGE": mb.DIRTY_PAGE,
                  "PIMB_DIRTY": mb.DIRTY, "PIMB_LIST_MAX": mb.LIST_MAX, "PIMB_MAP_VER": mb.MAP_VER, "PIMB_FIGS_SEQ": mb.FIGS_SEQ,
                  "PIMB_LIST_LEN": mb.LIST_LEN, "PIMB_STATS": mb.STATS, "PIMB_LIST": mb.LIST, "PIMB_SIZE": mb.SIZE,
@@ -538,7 +538,7 @@ def test_c_grey_roofs():
         zp.note("no gcc: skipped")
         return
     true_pics, _, _ = c_views(["--fill", "--z80-trig", "--true-roofs"])
-    pics, _, pi = c_views(["--fill", "--z80-trig"])          # (filling: the roofs grey, as the game has it)
+    pics, _, pi = c_views(["--fill", "--z80-trig", "--no-windows"])   # (filling: the roofs grey, as the game has it)
     grey = zp.sym["MAP_GHOST_DARK"]
     total = 0
     for i, (p, q) in enumerate(zip(pics, true_pics)):
@@ -1095,6 +1095,11 @@ def test_settings_mid_level():
                 flips(cpu, 34)
                 turns = [x.split(":")[0] for x in pi.log if "fps)" in x]
                 zp.check(turns[:2] == ["Pi draws", "Pi's maths"], f"the log: {pi.log}")
+                zp.check(page[mb.CFG_WIN] == 3, f"PI WINDOWS sent: {page[mb.CFG_WIN]}, not 3")
+                seq = page[mb.CFG_SEQ]
+                menu("DOWN", "DOWN", "DOWN", "DOWN", "DOWN", "LEFT")
+                zp.check(page[mb.CFG_SEQ] == (seq + 1) & 255 and page[mb.CFG_WIN] == 2,
+                         f"PI WINDOWS 2 not sent: {page[mb.CFG_WIN]}")
                 zp.check(pi.accel.errors == 0, f"errors: {pi.log}")
             finally:
                 pi.accel.close()
@@ -1301,6 +1306,50 @@ def test_c_played():
             zp.check(not bad, f"{name}{build}: (frame, pixels) {bad} differ, drawn by the Pi, from its maths")
             zp.check(got[1] == maths[1], f"{name}{build}: the monsters marked seen differ")
     zp.check(all(had.values()), f"not every kind drawn: {had}")
+
+
+def test_c_windows():
+    """The Pi drawing the view with windows on the walls (F25; --windows with --true-roofs: the roofs as the Z80's):
+    against the same frames flat, every pixel that differs a wall's turned to its family's other shade (its panes),
+    there are panes, and the same monsters drawn; the hardware build (DMA+) the same pictures.  So what the Pi sends
+    (the view's changes, what covers the figures) carries the panes, and its copy of each buffer stays true"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    build_hw()
+    for scene in SCENES[:3]:
+        name = scene[0]
+
+        def run(*args, build=(NEX, SYM)):
+            return with_build(*build, lambda: played_run(scene, ["--z80-trig", "--fill", "--true-roofs", *args]))  # noqa: B023
+        flat, win = run(), run("--windows")
+        panes, bad = [], []
+        for k, (p, q) in enumerate(zip(flat[0], win[0])):
+            n = 0
+            for a, b in zip(p, q):
+                if a != b:
+                    if (a & 0xFC) != (b & 0xFC) or (a & 3, b & 3) not in ((1, 0), (0, 2)):
+                        bad.append((k, a, b))
+                    n += 1
+            panes.append(n)
+        zp.check(not bad, f"{name}: {len(bad)} pixels differ other than as panes, e.g. (frame, flat, windows) {bad[:5]}")
+        zp.check(min(panes) > 200, f"{name}: pane pixels a frame {panes}")
+        zp.check(win[1] == flat[1], f"{name}: the monsters marked seen differ")
+        if scene is SCENES[0]:
+            hw = run("--windows", build=(NEX_HW, SYM_HW))
+            zp.check(hw[0] == win[0], f"{name}: the hardware build's pictures differ")
+            near = run("--windows", "--win-far", "300")   # (nearer than PI WINDOWS' 3 cells: fewer walls)
+            extra, fewer = 0, 0
+            for p, q, r in zip(flat[0], win[0], near[0]):
+                extra += sum(1 for a, b, c in zip(p, q, r) if c != a and c != b)
+                fewer += sum(1 for a, b, c in zip(p, q, r) if a != b and c == a)
+            zp.check(extra == 0 and fewer > 0, f"{name}: --win-far 300: {extra} pixels neither flat nor as 3 cells', "
+                     f"{fewer} panes left out")
+            zp.note(f"{name}: --win-far 300 leaves out {fewer // len(panes)} pane pixels a frame")
+        zp.note(f"{name}: pane pixels a frame {min(panes)}-{max(panes)}; mean frame, T: flat {sum(flat[3]) // len(panes):,}, "
+                f"windows {sum(win[3]) // len(panes):,}")
 
 
 def test_c_compare():

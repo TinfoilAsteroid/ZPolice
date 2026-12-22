@@ -267,6 +267,49 @@ PI FILL A/B on a real Next, 27 turns with the Pi drawing and 26 with its maths, 
     129, as the view's go (together), the quickest of 8 tries each; the gap is a transfer's own cost over a byte's,
     8 to 512. The log says `the gap sent over: N bytes (a transfer X us, a byte Y us)`; `--gap N` sets it.
 
+### Windows on the buildings (F25, 2026-12-21; fewer and only near from 2026-12-22)
+
+With the Pi drawing the view, the walls of the buildings have windows: `fill_windows` (pi/c/fill.c) draws them into the Pi's own picture as each wall is filled, so everything after it (the view's changes, what covers each figure, the Pi's copy of each buffer) carries them with no change to the Next. With the Pi's maths only, or no Pi, the walls stay flat: the Z80 would fill them too slowly.
+
+- **Perspective-correct:** each pixel's ray (camera space, depth 1) turned back to the world and met with the wall's plane (`Entry.face`, `fw`, `fs`, `fh`, set by `building` in city.c): one divide a pixel, and the depth comes free.
+- **Sizes (world units, 12.8 to the metre), from 2026-12-22:** bays 64 across (4 to a wall), storeys 80 (~6.2 m); the pane 24 x 18 in each (~1.9 x 1.4 m); none within 8 of the roof. About a third of the pane pixels of the first sizes (bays 32, storeys 40, panes 16 x 18), which cost too much on a real Next (below).
+- **Colour:** the family's other shade: on a wall in the face shade the dark one, on the darker side the roof shade.
+- **Not on:** roofs, the landing pad and the terraces (codes 16 and 17), the level's perimeter walls (nor the void past them), or a wall further across the ground than PI WINDOWS cells (and no pixel deeper than that): nearer walls only, as they show the panes best and cost the most to leave flat.
+- **Options:** the Next's key 9 menu, **PI WINDOWS**: OFF, or 1-9 cells (256 units each), default 3 (`pi_cfg_win`, mailbox byte 136, sent with the other settings). On the Pi: `--no-windows`, or `--true-roofs` (the tests' pictures), flat whatever the Next says; `--windows` on all the same; `--win-far N` the distance in world units whatever the Next says. The Pi's log's settings line says which.
+- **Checked** (`test_c_windows`): against the same frames flat, every pixel that differs is a wall turned to its pane colour; 570-2,050 pane pixels a frame in the played scenes (1,500-5,500 with the first sizes); the same monsters drawn; the hardware build's pictures the same; `--win-far 300` a subset of the panes (about 1,000 a frame fewer). `test_settings_mid_level`: PI WINDOWS changed in the menu is sent.
+- **Cost, the first sizes on a real Next (2026-12-21, no A/B run):** the Next's frame 23.5-37.1 ms (mostly 26-32) against 9.6 flat, hovering 12.1 against ~7-8; the Pi 20-28 ms a frame (buildings 7-12 ms against 1-2: the per-pixel divide; view 10-17 against 2-4: 2,500-5,700 bytes a frame as pixels, too broken up for the list). F8 couldn't help: the Pi itself was the limit. Hence the fewer, nearer panes; still to be measured.
+- **spidev's limit, found with it:** the Pi sends up to 16 writes in one system call; spidev rounds each up to the DMA alignment before checking the total against its 4K buffer, so a group near 4K was refused ("Message too large") and the Pi then sent one at a time for the rest of the run. Now `dbg_queue_sram` (protocol.c) counts each write rounded up to 128 bytes, so a group fits, and a refused group goes one at a time on its own (`spi_batch`, spi.c; given up after 20 refusals).
+
+**Fixed with it:** in the Pi's view the landing pad and the terraces round it (the green barricades) had grey roofs, as the buildings' are while the Pi draws (proof it does). Only the buildings' roofs are grey now; the pad keeps its white and the terraces their green.
+
+### After F15 and F16 (real Next, 2026-12-21)
+
+PI FILL A/B, 35 turns with the Pi drawing and 34 with its maths, 95 frames each; the same Pi program as the run below (89,024 bytes: F15 and F16 changed only the Next's code). The scenes were busier: the view's changes about 520 bytes a frame on average, against about 370 (one turn 1,360 bytes, the most seen: 14.3 ms).
+
+| The Next's whole frame | The run below | This run |
+|---|---|---|
+| Pi draws, A/B turns | 9.1 ms (8 turns) | 9.6 ms (35 turns, 6.7-14.3) |
+| Pi's maths, A/B turns | 14.5 ms (7 turns) | 14.8 ms (34 turns, 13.5-16.3) |
+| Frames over 20 ms | 1 of 20,455 | none of 7,171 |
+| Errors, frames missed | 0, 0 | 0, 0 |
+
+Turns with about as much written, compared:
+
+| Scene (bytes written a frame) | The run below | This run | Change |
+|---|---|---|---|
+| Pi draws, ~250-330 | 8.6-8.7 ms | 7.8-8.0 ms | ~0.6 ms faster |
+| Pi draws, ~370-450 | 9.2-9.3 ms | 8.7-9.4 ms | ~0.3 ms faster |
+| Pi draws, ~620-710 | 10.7-10.8 ms | 10.0-10.8 ms | ~0.4 ms faster |
+| Maths, ~740-810 | 14.1-14.6 ms | 13.8-14.5 ms | ~0.2 ms faster |
+| Maths, ~870-890 | 15.9 ms | 14.3-14.8 ms | ~1.2 ms faster |
+| Maths, ~1,030-1,090 | 16.6 ms | 15.2-16.0 ms | ~1.0 ms faster |
+
+- F15 and F16: an estimated 0.3-0.5 ms a frame (3-5%) with the Pi drawing, ~0.5 ms (~3%) with its maths (noisier: the run below had only 7 such turns). The emulator gave 1.2 ms; its views likely have more monsters in the cells drawn, where most of F15's saving is.
+- Within a turn 95% of frames within about 1-3 ms of the mean; the slowest 17.8 ms drawing, 18.2 with the maths. The 37.8 ms frame of the run below didn't come again.
+- The gap measured 10 bytes (a transfer 16.2 us, a byte 1.61 us; 11 the time before).
+- The Pi 3.4-7.4 ms a frame, waiting 0.3: the Next is still the limit.
+- Since F1 (before F2-F16): the Pi drawing 10.8 -> ~9.6 ms in busier scenes (likely more on the same ones), its maths only 26.2 -> ~14.8 ms (-43%), and frames over 20 ms with the maths from a regular thing to none.
+
 ### After the sights as sprites, F10, F11, F14 and the measured gap (real Next, 2026-12-21)
 
 | The Next's whole frame | After F5 and F7 | Now |

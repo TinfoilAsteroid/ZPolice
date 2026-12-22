@@ -2054,6 +2054,8 @@ txt_pause_quit: db " X: QUIT, NO SAVE ", 0
 ;   PI QUIET ON / OFF pi_cfg_quiet: the Pi logs nothing, or its times
 ;   PI READ  nn MHZ   pi_cfg_up: the SPI clock, the Pi reading (1-28 MHz)
 ;   PI WRITE nn MHZ   pi_cfg_down: the Pi writing
+;   PI WINDOWS n      pi_cfg_win: the Pi drawing, its buildings' walls with
+;                     windows to n cells away (1-9), OFF none
 ; Cursor up / down choose a line (yellow), left / right change it (a number
 ; down / up, held they repeat; a toggle off / on, PI FILL off / on / A/B).  SPACE goes to the level
 ; shown: the load-out screen, then the level from its first wave (the Pi's
@@ -2063,7 +2065,7 @@ txt_pause_quit: db " X: QUIT, NO SAVE ", 0
 ; slot 7, and the weapons page in slot 6 (its caller's).
 ;------------------------------------------------------------------------------
     IFDEF PI_ACCEL
-DLS_ITEMS       equ 5
+DLS_ITEMS       equ 6
     ELSE
 DLS_ITEMS       equ 1
     ENDIF
@@ -2080,6 +2082,7 @@ DLS_REPEAT      equ 20              ; a key held: frames before repeating,
 DLS_RATE        equ 3               ; then a step every this many frames
 DLS_SEL_ATTR    equ 2<<3 | C_YEL    ; the line chosen: yellow on black
 DLS_MHZ_MAX     equ 28
+DLS_WIN_MAX     equ 9               ; PI WINDOWS: cells at most
 
 debug_level_select:
         ld a,(level)                    ; from the next level
@@ -2191,9 +2194,23 @@ dls_change:
         inc (hl)
         ret
 .q:     cp 2
-        jr nz,.mhz
+        jr nz,.win
         ld a,c                          ; quiet: on / off
         ld (pi_cfg_quiet),a
+        ret
+.win:   cp 5
+        jr nz,.mhz
+        ld hl,pi_cfg_win                ; windows: off, 1 to DLS_WIN_MAX cells
+        ld a,(hl)
+        dec c
+        jr z,.wup
+        or a
+        ret z
+        dec (hl)
+        ret
+.wup:   cp DLS_WIN_MAX
+        ret nc
+        inc (hl)
         ret
 .mhz:   ld hl,pi_cfg_up+1               ; a clock's whole MHz (the 8.8's high
         cp 3                            ; byte), 1 to DLS_MHZ_MAX
@@ -2244,6 +2261,19 @@ dls_show:
         ld a,(pi_cfg_down+1)
         ld hl,dls_down
         call dls_num2
+        ld a,(pi_cfg_win)               ; windows: OFF, or the cells
+        ld hl,dls_win
+        or a
+        jr nz,.wn
+        call dls_onoff
+        jr .wd
+.wn:    add a,'0'
+        ld (hl),a
+        inc hl
+        ld (hl),' '
+        inc hl
+        ld (hl),' '
+.wd:
     ENDIF
         ld hl,txt_dls
         ld de,DLS_ROW<<8 | DLS_COL
@@ -2354,6 +2384,9 @@ dls_quiet:      db "ON  ", 0
 dls_up:         db "00 MHZ", 0
                 db " PI WRITE   "
 dls_down:       db "00 MHZ", 0
+                db " PI WINDOWS   "
+dls_win:        db "OFF ", 0
+        ASSERT dls_win + 5 - (dls_down + 7) == txt_dls_end - txt_dls
         ASSERT dls_fill + 5 - txt_dls_end == txt_dls_end - txt_dls
         ASSERT dls_up + 7 - (dls_quiet + 5) == txt_dls_end - txt_dls
 txt_on:         db "ON "

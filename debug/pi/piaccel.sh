@@ -118,6 +118,7 @@ int dbg_flush(PiDebug *d);
 #define MB_LIST_LEN 52
 #define MB_STATS 54
 #define MB_HTAB 64
+#define MB_CFG_WIN 136                   /* PI WINDOWS: the walls' windows to this many cells away; 0 none */
 #define MB_CFG_SEQ 137                   /* the Next's settings for the Pi, sent at each level's start */
 #define MB_CFG_UP 138                    /* DW MHz 8.8: the clock reading the Next */
 #define MB_CFG_DOWN 140                  /* DW: writing to it */
@@ -202,12 +203,15 @@ void header_read(Header *h, const uint8_t *raw);
 
 /* ---- city.c ---- */
 #define GRID_MAX 64
+#define CELL 256                         /* world units a cell */
+#define WIN_FAR_DEFAULT (3 * CELL)       /* a wall's windows this near (--windows; the Next's PI WINDOWS 3) */
 
 typedef struct {
     int grid, view_h, cy, nr, vd, wall, r;
     int cx, cz, uy, pitched, horizon;
     double ux, uz;                       /* the camera in world units (its fraction too, with the Pi's own trig) */
     double sy, cyw, sp, cp, cull_c;
+    double win_far;                      /* walls with windows this near (world units, across the ground); 0 none */
 } View;
 
 typedef struct {
@@ -232,6 +236,8 @@ typedef struct {
     uint16_t idx;                        /* a figure cell: its map index; a figure: its place in placed[] */
     uint16_t ord;                        /* its cell's place in draw_cells' order (merging the figures in) */
     uint16_t id;                         /* a polygon: its place among the buildings (owner[] counts by it) */
+    int8_t face;                         /* a building's wall with windows: 0 -X, 1 +X, 2 -Z, 3 +Z; -1 none */
+    int16_t fw, fs, fh;                  /*   its plane (x or z), where it starts along it, its height (world) */
 } Entry;
 
 typedef struct {
@@ -297,6 +303,7 @@ int encode_list(const Frame *f, uint8_t *out, size_t cap);
 /* The polygons filled into buf (256 x view_h colours, the background already there), owner[] the entry that
  * drew each pixel last (+1; 0 the background); roofs in grey if grey >= 0 */
 void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *owner);
+void fill_windows(const View *v);       /* the walls' windows drawn by fill_frame from this camera (NULL: none) */
 /* The figures' list (--fill), with occlusion: each figure not wholly hidden, and after it what covers it: the pixels
  * of its rectangle that nearer buildings own, as rectangles and spans in buf's colours.  Its length (no LIST_END), or
  * -1 too long.  *figs, *redo: how many figures and other entries went in */
@@ -332,6 +339,11 @@ typedef struct {
     unsigned long last_sent;             /* the last frame's view bytes sent (the pixels, and the first list) */
     int grey_roofs;                      /* 1: the roofs grey (proof the Pi draws them) */
     int true_roofs;                      /* 1: never grey (--true-roofs: the tests' pictures) */
+    int windows;                         /* --fill: the buildings' walls with windows (the Next's PI WINDOWS) */
+    int win_force;                       /* -1: as the Next says; 0: never (--no-windows, --true-roofs: the Z80's
+                                          * flat walls); 1: always (--windows) */
+    int win_far, win_far_set;            /* a wall's windows drawn this near, world units (the Next's PI WINDOWS
+                                          * in cells; --win-far N, set: that, whatever the Next says) */
     int own_trig;                        /* 1: the Pi's own sines, cosines and the camera's fraction */
     int have_seq, last_seq;
     int pending, pend_seq;               /* the buildings worked out, waiting for the figures (FigsSeq) */
@@ -387,6 +399,10 @@ cat > "$D/main.c" <<'ZP_END_OF_FILE'
  *     --quiet-frames: quiet, a line of the frame times every so many all the same;
  *     --no-tune: the CPU's clock and this program's priority left alone; --no-batch: one SPI transfer a system call;
  *     --list-room (for the tests): the bytes the view's list may have, what's over sent as pixels;
+ *     --no-windows: with --fill, the walls flat, as the Z80 draws them (--true-roofs too: the tests' pictures),
+ *     --windows: with them all the same (otherwise as the Next's PI WINDOWS says); --win-far N: the walls with
+ *     windows those within N world units (256 a cell) across the ground, whatever PI WINDOWS says (by default
+ *     its cells, or 3 cells);
  *     --gap N: with --fill, unchanged pixels up to N bytes between changes sent with them rather than starting
  *     another transfer (by default worked out at the start from what a transfer and a byte take here).
  * ./piaccel --pipe
@@ -406,7 +422,7 @@ cat > "$D/main.c" <<'ZP_END_OF_FILE'
 
 #include "piaccel.h"
 
-static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips, no_delta, turn_frames, quiet_frames, list_room, gap, no_tune, no_batch;
+static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips, no_delta, turn_frames, quiet_frames, list_room, gap, no_tune, no_batch, no_windows, windows, win_far;
 
 static void log_line(const char *text)
 {
@@ -521,6 +537,12 @@ static int run_pipe(void)
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
     a.true_roofs = true_roofs;
+    a.win_force = windows ? 1 : no_windows || true_roofs ? 0 : -1;
+    a.windows = a.win_force != 0;
+    if (win_far > 0) {
+        a.win_far = win_far;
+        a.win_far_set = 1;
+    }
     a.delta = !no_delta;
     a.own_trig = !z80_trig;
     a.strips = !no_strips;
@@ -594,12 +616,18 @@ int main(int argc, char **argv)
             grey_roofs = 1;
         else if (!strcmp(argv[k], "--true-roofs"))
             true_roofs = 1;
+        else if (!strcmp(argv[k], "--no-windows"))
+            no_windows = 1;
+        else if (!strcmp(argv[k], "--windows"))
+            windows = 1;
+        else if (!strcmp(argv[k], "--win-far") && k + 1 < argc)
+            win_far = atoi(argv[++k]);
         else if (!strcmp(argv[k], "--z80-trig"))
             z80_trig = 1;
         else {
             fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--no-strips] [--no-delta] [--fill] [--grey-roofs] "
                     "[--true-roofs] [--z80-trig] [--turn-frames N] [--quiet-frames N] [--list-room N] "
-                    "[--gap N] [--no-tune] [--no-batch] [--pipe]\n", argv[0]);
+                    "[--gap N] [--no-windows] [--windows] [--win-far N] [--no-tune] [--no-batch] [--pipe]\n", argv[0]);
             return 2;
         }
     }
@@ -642,6 +670,12 @@ int main(int argc, char **argv)
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
     a.true_roofs = true_roofs;
+    a.win_force = windows ? 1 : no_windows || true_roofs ? 0 : -1;
+    a.windows = a.win_force != 0;
+    if (win_far > 0) {
+        a.win_far = win_far;
+        a.win_far_set = 1;
+    }
     a.delta = !no_delta;
     a.own_trig = !z80_trig;
     a.strips = !no_strips;
@@ -767,7 +801,10 @@ int dbg_write_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n)
 /* ---- writes sent together: each still its own chip select ---- */
 #define QUEUE_MAX 16
 static uint8_t qb[MAX_TRANSFER];
-static size_t q_n[QUEUE_MAX], q_len;
+#define Q_ALIGN 128                      /* spidev rounds each transfer in one call up to the DMA alignment (64 or
+                                          * 128 bytes on ARM) before checking the total against its 4096 bufsiz */
+#define Q_COST(n) (((n) + Q_ALIGN - 1) & ~(size_t)(Q_ALIGN - 1))
+static size_t q_n[QUEUE_MAX], q_len, q_cost;
 static int q_count;
 
 int dbg_flush(PiDebug *d)
@@ -795,11 +832,11 @@ int dbg_flush(PiDebug *d)
 int dbg_queue_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n)
 {
     if (!q_count)
-        q_len = 0;
-    if ((q_count == QUEUE_MAX || q_len + n + 6 > sizeof qb) && dbg_flush(d))
+        q_len = q_cost = 0;
+    if ((q_count == QUEUE_MAX || q_len + n + 6 > sizeof qb || q_cost + Q_COST(n + 6) > sizeof qb) && dbg_flush(d))
         return -1;
     if (!q_count)
-        q_len = 0;
+        q_len = q_cost = 0;
     if (n + 6 > sizeof qb)
         return dbg_write_sram(d, addr, data, n);
     addr6(CMD_SRAM_W, addr, n);
@@ -807,6 +844,7 @@ int dbg_queue_sram(PiDebug *d, uint32_t addr, const uint8_t *data, size_t n)
     memcpy(qb + q_len + 6, data, n);
     q_n[q_count++] = n + 6;
     q_len += n + 6;
+    q_cost += Q_COST(n + 6);
     return 0;
 }
 
@@ -904,6 +942,10 @@ void accel_init(PiAccel *a, PiDebug *d, void (*log)(const char *))
     a->strips = 1;
     a->delta = 1;
     a->grey_roofs = 0;
+    a->windows = 1;
+    a->win_force = -1;
+    a->win_far = WIN_FAR_DEFAULT;
+    a->win_far_set = 0;
     a->own_trig = 1;
     a->turn_frames = TURN_FRAMES;
     a->quiet_frames = QUIET_FRAMES;
@@ -978,6 +1020,7 @@ static int check_header(PiAccel *a, const Header *h)
 static int setup_view(PiAccel *a, const Header *h, int copy)
 {
     view_init(&view, h, a->own_trig);
+    view.win_far = a->fill && a->windows ? a->win_far : 0;    /* (the walls near enough have windows) */
     int g = h->grid;
     int j0 = view.cz - view.r - 1, j1 = view.cz + view.r + 1;
     if (j0 < 0)
@@ -1372,6 +1415,7 @@ static PollResult stage_a(PiAccel *a, const Header *h, int seq)
         memset(buf + sky * 256, h->ground, (size_t)(h->view_h - sky) * 256);
         city_dots(&view, &city, h->dot_r, h->dot, buf);
     }
+    fill_windows(view.win_far > 0 ? &view : NULL);
     fill_frame(&bframe, h->view_h, a->fill ? grey : -1, buf, owner);
     a->t_maths = now_ms() - a->t0;
     a->t_send = 0;
@@ -1509,6 +1553,10 @@ PollResult accel_poll(PiAccel *a)
             a->d->write_hz = (uint32_t)(down * 1000000.0 / 256);
         a->grey_roofs = raw[MB_CFG_FILL] != 0 && !a->true_roofs;  /* (the Pi drawing: its roofs mid grey, to see
                                                                    * it is; --true-roofs: not) */
+        int wc = raw[MB_CFG_WIN];         /* PI WINDOWS: to so many cells; 0 none */
+        a->windows = a->win_force >= 0 ? a->win_force : wc != 0;
+        if (!a->win_far_set && wc)
+            a->win_far = wc * CELL;
         int fill = raw[MB_CFG_FILL] != 0;
         a->compare = raw[MB_CFG_FILL] == 2 && a->cull;
         a->quiet = raw[MB_CFG_QUIET] != 0 && !a->compare;   /* (comparing is for its log) */
@@ -1516,10 +1564,13 @@ PollResult accel_poll(PiAccel *a)
         a->st_skip = TURN_SKIP;
         stat_clear(a);
         char msg[200];
-        snprintf(msg, sizeof msg, "settings: reading at %.2f MHz, writing at %.2f MHz, %s, %s",
+        char wins[60] = "no windows";
+        if (a->windows)
+            snprintf(wins, sizeof wins, "windows to %d units (%.1f cells)", a->win_far, a->win_far / (double)CELL);
+        snprintf(msg, sizeof msg, "settings: reading at %.2f MHz, writing at %.2f MHz, %s, %s, %s",
                  a->d->read_hz / 1e6, a->d->write_hz / 1e6, a->quiet ? "quiet" : "logging",
                  a->compare ? "comparing: the Pi drawing the view, then its maths only, by turns"
-                 : fill ? "the Pi drawing the view" : "the Next drawing");
+                 : fill ? "the Pi drawing the view" : "the Next drawing", wins);
         say(a, msg);                     /* (quiet or not: an empty log is a Pi that never met the game) */
         if (a->cull)                     /* (drawing changes hands: the mark below, frames by the old one let go) */
             a->fill = fill;
@@ -1579,7 +1630,6 @@ cat > "$D/city.c" <<'ZP_END_OF_FILE'
 #define CELL_ZOMBIE 0x80
 #define SHADE_FACE 1
 #define SHADE_ROOF 2
-#define CELL 256                         /* world units a cell */
 #define WALK_R 320                       /* WALK_TRY's margin */
 #define BLD_R 256                        /* draw_bld's cull radius */
 #define SCREEN_W 256
@@ -1790,11 +1840,12 @@ static Entry *add(Frame *f)
     return &f->e[f->n++];
 }
 
-static void emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
+static Entry *emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
 {
     Entry *e = add(f);
     if (!e)
-        return;
+        return NULL;
+    e->face = -1;
     e->kind = E_POLY;
     e->col = (uint8_t)col;
     e->roof = (uint8_t)roof;
@@ -1815,6 +1866,7 @@ static void emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
     e->y0 = (uint8_t)y0;
     e->y1 = (uint8_t)y1;
     f->polys++;
+    return e;
 }
 
 /* The screen rectangle of the box xa..xb, ya..yb, za..zb, into (lo, hi) as (x0, y0, x1, y1), widened; the
@@ -1837,6 +1889,23 @@ void box_rect(const View *v, double xa, double xb, double ya, double yb, double 
         if (x + FIG_PX > r[2]) r[2] = x + FIG_PX;
         if (y + FIG_PX > r[3]) r[3] = y + FIG_PX;
     }
+}
+
+/* 1 if wall f (0 -X, 1 +X, 2 -Z, 3 +Z) of the cell x0..x1, z0..z1 comes within v->win_far of the camera, across
+ * the ground: a wall further off has no windows (its panes a few pixels, shimmering, and costly) */
+static int near_face(const View *v, int f, int x0, int x1, int z0, int z1)
+{
+    if (v->win_far <= 0)
+        return 0;
+    double dx, dz;
+    if (f < 2) {
+        dx = (f ? x1 : x0) - v->ux;
+        dz = v->uz < z0 ? z0 - v->uz : v->uz > z1 ? v->uz - z1 : 0;
+    } else {
+        dz = (f == 3 ? z1 : z0) - v->uz;
+        dx = v->ux < x0 ? x0 - v->ux : v->ux > x1 ? v->ux - x1 : 0;
+    }
+    return dx * dx + dz * dz <= v->win_far * v->win_far;
 }
 
 static void building(const View *v, const City *c, int i, int j, int byte, Frame *o)
@@ -1908,7 +1977,16 @@ static void building(const View *v, const City *c, int i, int j, int byte, Frame
             for (int k = 0; k < n; k++)
                 project(v, poly[k].p, poly[k].on, pts[k]);
         }
-        emit(o, cols[f], f == 4, (const uint8_t (*)[2])pts, n);
+        int bld = (byte & CELL_CODE) <= 15;     /* (a building: not the pad or the terraces) */
+        Entry *e = emit(o, cols[f], f == 4 && bld, (const uint8_t (*)[2])pts, n);   /* (a roof: a building's; the
+                                                  * pad's and the terraces' keep their colours, grey or not) */
+        if (e && f < 4 && bld && !wall && near_face(v, f, x0, x1, z0, z1)) {   /* its walls may have windows
+                                                                                 * (fill_windows) */
+            e->face = (int8_t)f;
+            e->fw = (int16_t)(f == 0 ? x0 : f == 1 ? x1 : f == 2 ? z0 : z1);
+            e->fs = (int16_t)(f < 2 ? z0 : x0);
+            e->fh = (int16_t)h;
+        }
     }
 }
 
@@ -2303,6 +2381,7 @@ cat > "$D/fill.c" <<'ZP_END_OF_FILE'
  * that nearer buildings own, put back in the picture's own colours (encode_figs).  Nothing else has to be drawn
  * again, and what's put back needn't be one flat colour a building.
  */
+#include <math.h>
 #include <string.h>
 
 #include "piaccel.h"
@@ -2437,6 +2516,53 @@ static void walk(int xa, int ya, int xb, int yb, uint8_t *t)
     }
 }
 
+/* ---- windows on the walls (F25, --fill only): perspective-correct, from each pixel's ray ---- */
+
+#define WIN_BAY 64                       /* a bay across, world units (4 to a wall) */
+#define WIN_STOREY 80                    /* a storey (two of the old ones: half as many rows) */
+#define WIN_U0 20                        /* the pane in its bay: 24 wide (half as wide again as before), */
+#define WIN_U1 44
+#define WIN_V0 31                        /*   18 tall */
+#define WIN_V1 49
+#define WIN_TOP 8                        /* none this close under the roof */
+                                         /* (none further than the View's win_far: the Next's PI WINDOWS) */
+
+static const View *win;
+
+void fill_windows(const View *v)
+{
+    win = v;
+}
+
+/* row y, x0..x1 of wall e (flat already in buf): its panes in the family's other shade */
+static void windows_row(const Entry *e, int y, int x0, int x1, uint8_t *row)
+{
+    const View *v = win;
+    int base = e->col & 0xFC;
+    uint8_t wc = (uint8_t)((e->col & 3) == 1 ? base : base | 2);   /* the face shade: darker; the dark side: lighter */
+    double yc = (v->cy - y) / 128.0;     /* the ray (camera space, Z 1) -> world */
+    double dy = yc * v->cp + v->sp, z1 = -yc * v->sp + v->cp;
+    int xface = e->face < 2;
+    double num = e->fw - (xface ? v->ux : v->uz);
+    for (int x = x0; x <= x1; x++) {
+        double xc = (x - 128) / 128.0;
+        double dx = xc * v->cyw + z1 * v->sy, dz = -xc * v->sy + z1 * v->cyw;
+        double d = xface ? dx : dz;
+        if (d == 0)
+            continue;
+        double t = num / d;              /* (the depth: the ray's Z is 1) */
+        if (t <= 0 || t > v->win_far)
+            continue;
+        double yy = v->uy + t * dy;
+        if (yy < 0 || yy > e->fh - WIN_TOP)
+            continue;
+        double u = (xface ? v->uz + t * dz : v->ux + t * dx) - e->fs;
+        int uu = (int)floor(u) & (WIN_BAY - 1), vv = (int)yy % WIN_STOREY;
+        if (uu >= WIN_U0 && uu < WIN_U1 && vv >= WIN_V0 && vv < WIN_V1)
+            row[x] = wc;
+    }
+}
+
 static void fill_one(const Entry *e, int view_h, uint8_t col, uint16_t who, uint8_t *buf, uint16_t *owner)
 {
     int n = e->n, lo = 255, hi = 0;
@@ -2463,6 +2589,8 @@ static void fill_one(const Entry *e, int view_h, uint8_t col, uint16_t who, uint
         int a = TA[y], b = TB[y];
         int l = a < b ? a : b, r = a < b ? b : a;
         memset(buf + y * 256 + l, col, (size_t)(r - l + 1));
+        if (win && e->face >= 0)
+            windows_row(e, y, l, r, buf + y * 256);
         for (int x = l; x <= r; x++)
             owner[y * 256 + x] = who;
     }
@@ -2822,6 +2950,7 @@ static int spi_exchange(Transport *t, const uint8_t *tx, uint8_t *rx, size_t n)
 }
 
 #define BATCH_MAX 16
+#define BATCH_FAILS 20                   /* groups refused before giving up on them */
 /* several in one system call: chip select let go between them (cs_change) */
 static int spi_batch(Transport *t, const uint8_t *tx, const size_t *n, int count)
 {
@@ -2840,8 +2969,14 @@ static int spi_batch(Transport *t, const uint8_t *tx, const size_t *n, int count
         }
         if (ioctl(s->fd, SPI_IOC_MESSAGE(count), x) >= 0)
             return 0;
-        fprintf(stderr, "spi: %d transfers at once: %s: one at a time from now on\n", count, strerror(errno));
-        t->batch = NULL;
+        static int fails;                /* refused: this group one at a time; given up after BATCH_FAILS */
+        if (++fails >= BATCH_FAILS) {
+            fprintf(stderr, "spi: %d transfers, %zu bytes at once: %s: one at a time from now on\n", count, at,
+                    strerror(errno));
+            t->batch = NULL;
+        } else
+            fprintf(stderr, "spi: %d transfers, %zu bytes at once: %s: these one at a time\n", count, at,
+                    strerror(errno));
     }
     at = 0;
     for (int k = 0; k < count; at += n[k++])

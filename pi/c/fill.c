@@ -8,6 +8,7 @@
  * that nearer buildings own, put back in the picture's own colours (encode_figs).  Nothing else has to be drawn
  * again, and what's put back needn't be one flat colour a building.
  */
+#include <math.h>
 #include <string.h>
 
 #include "piaccel.h"
@@ -142,6 +143,53 @@ static void walk(int xa, int ya, int xb, int yb, uint8_t *t)
     }
 }
 
+/* ---- windows on the walls (F25, --fill only): perspective-correct, from each pixel's ray ---- */
+
+#define WIN_BAY 64                       /* a bay across, world units (4 to a wall) */
+#define WIN_STOREY 80                    /* a storey (two of the old ones: half as many rows) */
+#define WIN_U0 20                        /* the pane in its bay: 24 wide (half as wide again as before), */
+#define WIN_U1 44
+#define WIN_V0 31                        /*   18 tall */
+#define WIN_V1 49
+#define WIN_TOP 8                        /* none this close under the roof */
+                                         /* (none further than the View's win_far: the Next's PI WINDOWS) */
+
+static const View *win;
+
+void fill_windows(const View *v)
+{
+    win = v;
+}
+
+/* row y, x0..x1 of wall e (flat already in buf): its panes in the family's other shade */
+static void windows_row(const Entry *e, int y, int x0, int x1, uint8_t *row)
+{
+    const View *v = win;
+    int base = e->col & 0xFC;
+    uint8_t wc = (uint8_t)((e->col & 3) == 1 ? base : base | 2);   /* the face shade: darker; the dark side: lighter */
+    double yc = (v->cy - y) / 128.0;     /* the ray (camera space, Z 1) -> world */
+    double dy = yc * v->cp + v->sp, z1 = -yc * v->sp + v->cp;
+    int xface = e->face < 2;
+    double num = e->fw - (xface ? v->ux : v->uz);
+    for (int x = x0; x <= x1; x++) {
+        double xc = (x - 128) / 128.0;
+        double dx = xc * v->cyw + z1 * v->sy, dz = -xc * v->sy + z1 * v->cyw;
+        double d = xface ? dx : dz;
+        if (d == 0)
+            continue;
+        double t = num / d;              /* (the depth: the ray's Z is 1) */
+        if (t <= 0 || t > v->win_far)
+            continue;
+        double yy = v->uy + t * dy;
+        if (yy < 0 || yy > e->fh - WIN_TOP)
+            continue;
+        double u = (xface ? v->uz + t * dz : v->ux + t * dx) - e->fs;
+        int uu = (int)floor(u) & (WIN_BAY - 1), vv = (int)yy % WIN_STOREY;
+        if (uu >= WIN_U0 && uu < WIN_U1 && vv >= WIN_V0 && vv < WIN_V1)
+            row[x] = wc;
+    }
+}
+
 static void fill_one(const Entry *e, int view_h, uint8_t col, uint16_t who, uint8_t *buf, uint16_t *owner)
 {
     int n = e->n, lo = 255, hi = 0;
@@ -168,6 +216,8 @@ static void fill_one(const Entry *e, int view_h, uint8_t col, uint16_t who, uint
         int a = TA[y], b = TB[y];
         int l = a < b ? a : b, r = a < b ? b : a;
         memset(buf + y * 256 + l, col, (size_t)(r - l + 1));
+        if (win && e->face >= 0)
+            windows_row(e, y, l, r, buf + y * 256);
         for (int x = l; x <= r; x++)
             owner[y * 256 + x] = who;
     }

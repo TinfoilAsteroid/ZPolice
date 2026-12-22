@@ -90,6 +90,7 @@ int dbg_flush(PiDebug *d);
 #define MB_LIST_LEN 52
 #define MB_STATS 54
 #define MB_HTAB 64
+#define MB_CFG_WIN 136                   /* PI WINDOWS: the walls' windows to this many cells away; 0 none */
 #define MB_CFG_SEQ 137                   /* the Next's settings for the Pi, sent at each level's start */
 #define MB_CFG_UP 138                    /* DW MHz 8.8: the clock reading the Next */
 #define MB_CFG_DOWN 140                  /* DW: writing to it */
@@ -174,12 +175,15 @@ void header_read(Header *h, const uint8_t *raw);
 
 /* ---- city.c ---- */
 #define GRID_MAX 64
+#define CELL 256                         /* world units a cell */
+#define WIN_FAR_DEFAULT (3 * CELL)       /* a wall's windows this near (--windows; the Next's PI WINDOWS 3) */
 
 typedef struct {
     int grid, view_h, cy, nr, vd, wall, r;
     int cx, cz, uy, pitched, horizon;
     double ux, uz;                       /* the camera in world units (its fraction too, with the Pi's own trig) */
     double sy, cyw, sp, cp, cull_c;
+    double win_far;                      /* walls with windows this near (world units, across the ground); 0 none */
 } View;
 
 typedef struct {
@@ -204,6 +208,8 @@ typedef struct {
     uint16_t idx;                        /* a figure cell: its map index; a figure: its place in placed[] */
     uint16_t ord;                        /* its cell's place in draw_cells' order (merging the figures in) */
     uint16_t id;                         /* a polygon: its place among the buildings (owner[] counts by it) */
+    int8_t face;                         /* a building's wall with windows: 0 -X, 1 +X, 2 -Z, 3 +Z; -1 none */
+    int16_t fw, fs, fh;                  /*   its plane (x or z), where it starts along it, its height (world) */
 } Entry;
 
 typedef struct {
@@ -269,6 +275,7 @@ int encode_list(const Frame *f, uint8_t *out, size_t cap);
 /* The polygons filled into buf (256 x view_h colours, the background already there), owner[] the entry that
  * drew each pixel last (+1; 0 the background); roofs in grey if grey >= 0 */
 void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *owner);
+void fill_windows(const View *v);       /* the walls' windows drawn by fill_frame from this camera (NULL: none) */
 /* The figures' list (--fill), with occlusion: each figure not wholly hidden, and after it what covers it: the pixels
  * of its rectangle that nearer buildings own, as rectangles and spans in buf's colours.  Its length (no LIST_END), or
  * -1 too long.  *figs, *redo: how many figures and other entries went in */
@@ -304,6 +311,11 @@ typedef struct {
     unsigned long last_sent;             /* the last frame's view bytes sent (the pixels, and the first list) */
     int grey_roofs;                      /* 1: the roofs grey (proof the Pi draws them) */
     int true_roofs;                      /* 1: never grey (--true-roofs: the tests' pictures) */
+    int windows;                         /* --fill: the buildings' walls with windows (the Next's PI WINDOWS) */
+    int win_force;                       /* -1: as the Next says; 0: never (--no-windows, --true-roofs: the Z80's
+                                          * flat walls); 1: always (--windows) */
+    int win_far, win_far_set;            /* a wall's windows drawn this near, world units (the Next's PI WINDOWS
+                                          * in cells; --win-far N, set: that, whatever the Next says) */
     int own_trig;                        /* 1: the Pi's own sines, cosines and the camera's fraction */
     int have_seq, last_seq;
     int pending, pend_seq;               /* the buildings worked out, waiting for the figures (FigsSeq) */

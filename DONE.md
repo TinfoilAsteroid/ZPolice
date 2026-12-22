@@ -4,6 +4,18 @@ Completed items moved from TODO.md, under the same headings.
 
 ## Pi accelerator (2026-11-25)
 
+- (Done 2026-12-21, F25: windows on the buildings' walls with the Pi drawing the
+  view (`fill_windows`, pi/c/fill.c): perspective-correct, bays 32 x storeys 40
+  units, panes 16 x 18, none past 768 units; `--no-windows`, `--windows`;
+  `test_c_windows`. **Fixed:** the pad and the terraces (the barricades) had
+  the buildings' grey roofs in the Pi's view: only buildings' roofs are grey
+  now. Details in docs/PIACCEL.md.)
+  2026-12-22, after a real Next's 3x slower frames: bays 64 x storeys 80,
+  panes 24 x 18 (about a third of the pane pixels), only on walls within PI
+  WINDOWS cells (key 9's menu, OFF or 1-9, default 3; `--win-far N`).
+  **Fixed:** spidev refusing a group of writes near its 4K (each rounded up
+  to the DMA alignment) and the Pi then sending one at a time for good:
+  groups counted at 128 bytes a write, a refusal for that group only.
 - (Done 2026-12-21, part B's F15 and F16: about 34,600 T (1.2 ms) less a frame
   in test_render's views (31-39K T each), each pixel the same:
   - **F15:** `zombie_cell` scans `zcx` (each record's marked x, kept by

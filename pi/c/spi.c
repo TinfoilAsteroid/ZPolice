@@ -38,6 +38,7 @@ static int spi_exchange(Transport *t, const uint8_t *tx, uint8_t *rx, size_t n)
 }
 
 #define BATCH_MAX 16
+#define BATCH_FAILS 20                   /* groups refused before giving up on them */
 /* several in one system call: chip select let go between them (cs_change) */
 static int spi_batch(Transport *t, const uint8_t *tx, const size_t *n, int count)
 {
@@ -56,8 +57,14 @@ static int spi_batch(Transport *t, const uint8_t *tx, const size_t *n, int count
         }
         if (ioctl(s->fd, SPI_IOC_MESSAGE(count), x) >= 0)
             return 0;
-        fprintf(stderr, "spi: %d transfers at once: %s: one at a time from now on\n", count, strerror(errno));
-        t->batch = NULL;
+        static int fails;                /* refused: this group one at a time; given up after BATCH_FAILS */
+        if (++fails >= BATCH_FAILS) {
+            fprintf(stderr, "spi: %d transfers, %zu bytes at once: %s: one at a time from now on\n", count, at,
+                    strerror(errno));
+            t->batch = NULL;
+        } else
+            fprintf(stderr, "spi: %d transfers, %zu bytes at once: %s: these one at a time\n", count, at,
+                    strerror(errno));
     }
     at = 0;
     for (int k = 0; k < count; at += n[k++])

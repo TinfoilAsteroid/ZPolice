@@ -13,6 +13,10 @@
  *     --quiet-frames: quiet, a line of the frame times every so many all the same;
  *     --no-tune: the CPU's clock and this program's priority left alone; --no-batch: one SPI transfer a system call;
  *     --list-room (for the tests): the bytes the view's list may have, what's over sent as pixels;
+ *     --no-windows: with --fill, the walls flat, as the Z80 draws them (--true-roofs too: the tests' pictures),
+ *     --windows: with them all the same (otherwise as the Next's PI WINDOWS says); --win-far N: the walls with
+ *     windows those within N world units (256 a cell) across the ground, whatever PI WINDOWS says (by default
+ *     its cells, or 3 cells);
  *     --gap N: with --fill, unchanged pixels up to N bytes between changes sent with them rather than starting
  *     another transfer (by default worked out at the start from what a transfer and a byte take here).
  * ./piaccel --pipe
@@ -32,7 +36,7 @@
 
 #include "piaccel.h"
 
-static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips, no_delta, turn_frames, quiet_frames, list_room, gap, no_tune, no_batch;
+static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips, no_delta, turn_frames, quiet_frames, list_room, gap, no_tune, no_batch, no_windows, windows, win_far;
 
 static void log_line(const char *text)
 {
@@ -147,6 +151,12 @@ static int run_pipe(void)
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
     a.true_roofs = true_roofs;
+    a.win_force = windows ? 1 : no_windows || true_roofs ? 0 : -1;
+    a.windows = a.win_force != 0;
+    if (win_far > 0) {
+        a.win_far = win_far;
+        a.win_far_set = 1;
+    }
     a.delta = !no_delta;
     a.own_trig = !z80_trig;
     a.strips = !no_strips;
@@ -220,12 +230,18 @@ int main(int argc, char **argv)
             grey_roofs = 1;
         else if (!strcmp(argv[k], "--true-roofs"))
             true_roofs = 1;
+        else if (!strcmp(argv[k], "--no-windows"))
+            no_windows = 1;
+        else if (!strcmp(argv[k], "--windows"))
+            windows = 1;
+        else if (!strcmp(argv[k], "--win-far") && k + 1 < argc)
+            win_far = atoi(argv[++k]);
         else if (!strcmp(argv[k], "--z80-trig"))
             z80_trig = 1;
         else {
             fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--no-strips] [--no-delta] [--fill] [--grey-roofs] "
                     "[--true-roofs] [--z80-trig] [--turn-frames N] [--quiet-frames N] [--list-room N] "
-                    "[--gap N] [--no-tune] [--no-batch] [--pipe]\n", argv[0]);
+                    "[--gap N] [--no-windows] [--windows] [--win-far N] [--no-tune] [--no-batch] [--pipe]\n", argv[0]);
             return 2;
         }
     }
@@ -268,6 +284,12 @@ int main(int argc, char **argv)
     a.cull = !no_cull;
     a.grey_roofs = grey_roofs;
     a.true_roofs = true_roofs;
+    a.win_force = windows ? 1 : no_windows || true_roofs ? 0 : -1;
+    a.windows = a.win_force != 0;
+    if (win_far > 0) {
+        a.win_far = win_far;
+        a.win_far_set = 1;
+    }
     a.delta = !no_delta;
     a.own_trig = !z80_trig;
     a.strips = !no_strips;
