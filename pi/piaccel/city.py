@@ -38,6 +38,7 @@ class View:
     def __init__(self, h):
         self.grid, self.view_h, self.cy, self.near, self.void = h.grid, h.view_h, h.view_cy, h.near, h.void
         self.wall = bool(h.flags & mb.FLAG_WALL)
+        self.light = h.light                # the sides lit: 0 Z (X dark), 1 X, 2 both
         self.r = h.view_r
         self.cx, self.cz = h.cam_x >> 16, h.cam_z >> 16             # the camera's cell
         self.ux, self.uz = h.cam_x >> 8 & 0xFFFF, h.cam_z >> 8 & 0xFFFF   # its whole world units (cam_x + 1)
@@ -199,14 +200,8 @@ def building(view, city, i, j, byte, emit):
     if not vis:
         return
     base = city.rows[j][1][i] & 0xFC
-    col_x = col_z = base | SHADE_FACE
-    if vis & 3 and vis & 12:            # an X and a Z side: the one seen less squarely darker
-        dx = x0 - view.ux if vis & 1 else view.ux - x1
-        dz = z0 - view.uz if vis & 4 else view.uz - z1
-        if dz < dx:
-            col_z = base
-        else:
-            col_x = base
+    col_x = base if view.light == 0 else base | SHADE_FACE     # by the frame's lighting (the Next's light_frame)
+    col_z = base if view.light == 1 else base | SHADE_FACE
     if wall:
         col_x = col_z = base | SHADE_FACE
     cols = (col_x, col_x, col_z, col_z, base | SHADE_ROOF)

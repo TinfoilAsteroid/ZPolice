@@ -168,6 +168,22 @@ void fill_nv(int on)
     nv = on;
 }
 
+static int mono;                         /* night vision monochrome: the buildings shaded by distance (fill_mono) */
+
+void fill_mono(int on)
+{
+    mono = on;
+}
+
+/* e's colour in monochrome: a building's grey by its distance (the cell it's in counted as 1 away), else its own */
+static uint8_t mono_col(const Entry *e)
+{
+    if (!e->dist)
+        return e->col;
+    int d = e->dist > 1 ? e->dist - 1 : 1;
+    return MONO_RAMP(e->roof ? MONO_ROOF(d) : MONO_WALL(d));
+}
+
 /* One row of a wall's windows.  Each pixel's ray (camera space, Z 1) turned back to the world: across the row its
  * components are straight lines in x, so the depth to the wall's plane t = num / d(x) and the point it meets,
  * (along the wall u, up it yy), are exact at every WIN_STEP-th pixel and stepped in a straight line between them
@@ -209,6 +225,10 @@ static void windows_row(const Entry *e, int y, int x0, int x1, uint8_t *row, uin
     const View *v = win;
     int base = e->col & 0xFC;
     uint8_t wc = (uint8_t)((e->col & 3) == 1 ? base : base | 2);   /* the face shade: darker; the dark side: lighter */
+    if (mono && e->dist) {               /* (monochrome: two greys darker than its wall) */
+        int d = e->dist > 1 ? e->dist - 1 : 1;
+        wc = MONO_RAMP(MONO_WALL(d) - 2);
+    }
     float yc = (float)(v->cy - y) / 128.0f;
     float sy = (float)v->sy, cyw = (float)v->cyw, sp = (float)v->sp, cp = (float)v->cp;
     float z1 = -yc * sp + cp;
@@ -339,7 +359,8 @@ void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *ow
         const Entry *e = &f->e[k];
         if (e->kind != E_POLY)
             continue;
-        fill_one(e, view_h, nv ? NV_FACE : (grey >= 0 && e->roof) ? (uint8_t)grey : e->col, (uint16_t)(k + 1), buf,
+        fill_one(e, view_h, nv ? NV_FACE : mono ? mono_col(e) : (grey >= 0 && e->roof) ? (uint8_t)grey : e->col,
+                 (uint16_t)(k + 1), buf,
                  owner);
     }
 }
@@ -617,6 +638,63 @@ int encode_changes(const uint8_t *buf, const uint8_t *need, int view_h, uint8_t 
     *entries = 0;
     if (find_pieces(buf, need, 1, 0, 0, 255, view_h - 1, raw) || put_pieces(0, view_h - 1, out, cap, &len, entries))
         return -1;
+    return (int)len;
+}
+
+int encode_runs(const uint8_t *buf, const uint8_t *need, int view_h, uint8_t *raw, uint8_t *out, size_t cap,
+                int *rows)
+{
+    size_t len = 0;
+    *rows = 0;
+    for (int y = 0; y < view_h; y++) {
+        if (!raw[y])
+            continue;
+        const uint8_t *b = buf + y * 256, *n = need + y * 256;
+        uint8_t row[7 + 2 * 255];
+        int nc = 0, nr = 0, ok = 1;
+        row[0] = LIST_RUNS;
+        row[1] = (uint8_t)y;
+        memset(row + 3, 0, 4);
+        for (int x = 0; x < 256 && ok;) {
+            if (!n[x]) {
+                x++;
+                continue;
+            }
+            uint8_t c = b[x];
+            int e = x;                   /* the last marked pixel of the run */
+            for (int q = x + 1; q < 256 && q - x < 64 && b[q] == c; q++)
+                if (n[q])
+                    e = q;
+            int k = 0;
+            while (k < nc && row[3 + k] != c)
+                k++;
+            if (k == nc) {
+                if (nc == 4) {
+                    ok = 0;
+                    break;
+                }
+                row[3 + nc++] = c;
+            }
+            if (nr == 255) {
+                ok = 0;
+                break;
+            }
+            row[7 + 2 * nr] = (uint8_t)x;
+            row[8 + 2 * nr] = (uint8_t)(k << 6 | (e - x));
+            nr++;
+            x = e + 1;
+        }
+        if (!ok || !nr)
+            continue;
+        size_t sz = 7 + 2 * (size_t)nr;
+        if (len + sz > cap)
+            break;                       /* (the rest as pixels) */
+        row[2] = (uint8_t)nr;
+        memcpy(out + len, row, sz);
+        len += sz;
+        raw[y] = 0;
+        (*rows)++;
+    }
     return (int)len;
 }
 

@@ -4,6 +4,7 @@
  * floats, so with the Z80's trig (--z80-trig) the list is byte for byte city.py's.  With the Pi's own trig (the
  * default) the heading and pitch keep their fractions and the camera its fraction of a world unit. */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "piaccel.h"
@@ -39,6 +40,7 @@ void view_init(View *v, const Header *h, int own_trig)
     v->nr = h->nr;
     v->vd = h->vd;
     v->wall = (h->flags & FLAG_WALL) != 0;
+    v->light = h->light;
     v->r = h->view_r;
     v->cx = (int)(h->cam_x >> 16);
     v->cz = (int)(h->cam_z >> 16);
@@ -251,6 +253,7 @@ static Entry *emit(Frame *f, int col, int roof, const uint8_t (*pts)[2], int n)
         return NULL;
     e->face = -1;
     e->cut = 0;
+    e->dist = 0;
     e->kind = E_POLY;
     e->col = (uint8_t)col;
     e->roof = (uint8_t)roof;
@@ -335,16 +338,9 @@ static void building(const View *v, const City *c, int i, int j, int byte, Frame
             vis &= ~NB[k][0];
     if (!vis)
         return;
-    int base = c->col[(j - c->j0) * g + i] & 0xFC;
-    int col_x = base | SHADE_FACE, col_z = base | SHADE_FACE;
-    if ((vis & 3) && (vis & 12)) {       /* an X and a Z side: the one seen less squarely darker */
-        double dx = (vis & 1) ? x0 - v->ux : v->ux - x1;
-        double dz = (vis & 4) ? z0 - v->uz : v->uz - z1;
-        if (dz < dx)
-            col_z = base;
-        else
-            col_x = base;
-    }
+    int base = c->col[(j - c->j0) * g + i] & 0xFC;   /* the sides light or dark by the frame's lighting (the Next's
+                                                      * light_frame: the city's time of day, at night the heading) */
+    int col_x = v->light == 0 ? base : base | SHADE_FACE, col_z = v->light == 1 ? base : base | SHADE_FACE;
     if (wall)
         col_x = col_z = base | SHADE_FACE;
     int cols[5] = {col_x, col_x, col_z, col_z, base | SHADE_ROOF};
@@ -387,8 +383,13 @@ static void building(const View *v, const City *c, int i, int j, int byte, Frame
         int bld = (byte & CELL_CODE) <= 15;     /* (a building: not the pad or the terraces) */
         Entry *e = emit(o, cols[f], f == 4 && bld, (const uint8_t (*)[2])pts, n);   /* (a roof: a building's; the
                                                   * pad's and the terraces' keep their colours, grey or not) */
-        if (e)
+        if (e) {
             e->cut = cut;
+            if (bld) {
+                int di = abs(i - v->cx), dj = abs(j - v->cz);
+                e->dist = (uint8_t)(1 + (di > dj ? di : dj));
+            }
+        }
         if (e && f < 4 && bld && (byte & CELL_WINDOWS) && !wall && near_face(v, f, x0, x1, z0, z1)) {   /* its walls may have windows
                                                                                  * (fill_windows) */
             e->face = (int8_t)f;

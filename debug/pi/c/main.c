@@ -36,7 +36,7 @@
 
 #include "piaccel.h"
 
-static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips, no_delta, turn_frames, quiet_frames, list_room, gap, no_tune, no_batch, no_windows, windows, win_far;
+static int quiet, piped, fill, no_cull, grey_roofs, true_roofs, z80_trig, no_strips, no_delta, turn_frames, quiet_frames, list_room, gap, no_tune, no_batch, no_windows, windows, win_far, measure_nv, no_runs;
 
 static void log_line(const char *text)
 {
@@ -153,6 +153,8 @@ static int run_pipe(void)
     a.true_roofs = true_roofs;
     a.win_force = windows ? 1 : no_windows || true_roofs ? 0 : -1;
     a.windows = a.win_force != 0;
+    a.measure = measure_nv;
+    a.runs = !no_runs;
     if (win_far > 0) {
         a.win_far = win_far;
         a.win_far_set = 1;
@@ -232,6 +234,10 @@ int main(int argc, char **argv)
             true_roofs = 1;
         else if (!strcmp(argv[k], "--no-windows"))
             no_windows = 1;
+        else if (!strcmp(argv[k], "--measure-nv"))
+            measure_nv = 1;
+        else if (!strcmp(argv[k], "--no-runs"))
+            no_runs = 1;
         else if (!strcmp(argv[k], "--windows"))
             windows = 1;
         else if (!strcmp(argv[k], "--win-far") && k + 1 < argc)
@@ -241,7 +247,7 @@ int main(int argc, char **argv)
         else {
             fprintf(stderr, "usage: %s [--read-hz N] [--write-hz N] [--hz N] [--bus N] [--device N] [--quiet] [--no-cull] [--no-strips] [--no-delta] [--fill] [--grey-roofs] "
                     "[--true-roofs] [--z80-trig] [--turn-frames N] [--quiet-frames N] [--list-room N] "
-                    "[--gap N] [--no-windows] [--windows] [--win-far N] [--no-tune] [--no-batch] [--pipe]\n", argv[0]);
+                    "[--gap N] [--no-windows] [--windows] [--win-far N] [--no-tune] [--no-batch] [--no-runs] [--measure-nv] [--pipe]\n", argv[0]);
             return 2;
         }
     }
@@ -286,6 +292,8 @@ int main(int argc, char **argv)
     a.true_roofs = true_roofs;
     a.win_force = windows ? 1 : no_windows || true_roofs ? 0 : -1;
     a.windows = a.win_force != 0;
+    a.measure = measure_nv;
+    a.runs = !no_runs;
     if (win_far > 0) {
         a.win_far = win_far;
         a.win_far_set = 1;

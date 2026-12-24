@@ -44,6 +44,7 @@ void accel_init(PiAccel *a, PiDebug *d, void (*log)(const char *))
     a->windows = 1;
     a->win_force = -1;
     a->last_vision = -1;
+    a->runs = 1;
     a->win_far = WIN_FAR_DEFAULT;
     a->win_far_set = 0;
     a->own_trig = 1;
@@ -336,6 +337,40 @@ static int read_dirty(PiAccel *a, const Header *h)
 
 /* the marked rows' changes (need) as pixels, in runs merged over gaps up to a->gap bytes (cheaper than another
  * transfer; their pixels are the buffer's already, so sending them changes nothing); 0, or -4 */
+static unsigned long rows_tx;            /* send_rows' transfers (--measure-nv) */
+
+/* --measure-nv: rows marked in rows, the changes (need) as transfers by the gap rule (tx), their bytes, and as
+ * packed runs (each a run of one colour among the changes: 2 bytes each, and 2 a row) */
+static void measure_rows(const PiAccel *a, const uint8_t *need, const uint8_t *rows, int view_h,
+                         unsigned long *tx, unsigned long *bytes, unsigned long *runs, unsigned long *nrows)
+{
+    for (int y = 0; y < view_h; y++) {
+        if (!rows[y])
+            continue;
+        size_t i = (size_t)y * 256, n = i + 256;
+        int any = 0;
+        while (i < n) {
+            if (!need[i]) {
+                i++;
+                continue;
+            }
+            any = 1;
+            size_t s0 = i, e = i;
+            for (; i < n && i - e <= (size_t)a->gap; i++)
+                if (need[i])
+                    e = i;
+            e++;
+            (*tx)++;
+            *bytes += e - s0;
+            i = e;
+        }
+        for (size_t k = (size_t)y * 256; k < n; k++)
+            if (need[k] && (k == (size_t)y * 256 || !need[k - 1] || buf[k - 1] != buf[k]))
+                (*runs)++;
+        *nrows += (unsigned long)any;
+    }
+}
+
 static int send_rows(PiAccel *a, uint32_t base, const uint8_t *need, const uint8_t *rows, int view_h, size_t *sent)
 {
     for (int y = 0; y < view_h; y++) {
@@ -357,6 +392,7 @@ static int send_rows(PiAccel *a, uint32_t base, const uint8_t *need, const uint8
             e++;
             if (dbg_queue_sram(a->d, base + (uint32_t)s0, buf + s0, e - s0))
                 return -4;
+            rows_tx++;
             *sent += e - s0;
             i = e;
         }
@@ -414,9 +450,51 @@ static int send_view(PiAccel *a, const Header *h, int seq)
         if (len < 0) {                   /* (too much for the list) */
             len = 0;
             memset(raw, 1, sizeof raw);
+        } else if (a->runs) {            /* rows too broken up: as runs, while there's room (then as pixels) */
+            int rows;
+            len += encode_runs(buf, need, h->view_h, raw, list + len, (size_t)a->list_room - (size_t)len, &rows);
+            a->last_runs = rows;
+        }
+        int m = a->measure && h->vision == VM_NV_GREEN;
+        unsigned long tx0 = rows_tx;
+        size_t sent0 = sent;
+        if (m) {                         /* the changes' raw rows as packed runs (the list: one transfer) */
+            unsigned long t = 0, b = 0, dummy = 0;
+            measure_rows(a, need, raw, h->view_h, &t, &b, &a->m_runs, &a->m_rrows);
+            static uint8_t every[192];
+            memset(every, 1, sizeof every);
+            t = b = 0;
+            measure_rows(a, need, every, h->view_h, &t, &b, &a->m_aruns, &a->m_arows);
+            (void)dummy;
         }
         if (send_rows(a, base, need, raw, h->view_h, &sent))
             return -4;
+        if (m) {                         /* now, and the Next clearing it black then all that isn't sent */
+            a->m_frames++;
+            a->m_tx += rows_tx - tx0;
+            a->m_raw += sent - sent0;
+            a->m_list += (unsigned long)len;
+            static uint8_t nb[192 * 256], all[192];
+            int sky = h->horizon + ((h->flags & FLAG_WALL) ? 1 : 0);
+            if (sky > h->view_h)
+                sky = h->view_h;
+            int sc = (h->flags & FLAG_WALL) ? NV_FACE : h->sky;
+            int gc = NV_FACE;
+            for (size_t k = 0; k < n; k++)
+                nb[k] = buf[k] != ((int)(k / 256) < sky ? sc : gc);
+            memset(all, 1, sizeof all);
+            measure_rows(a, nb, all, h->view_h, &a->m_btx, &a->m_bbytes, &a->m_bruns, &a->m_brows);
+            {
+                char msg[256];
+                double f = (double)a->m_frames;
+                snprintf(msg, sizeof msg, "measure-nv: %lu frames: now %.0f transfers %.0f bytes, list %.0f; "
+                         "runs %.0f in %.0f rows; cleared: %.0f transfers %.0f bytes, runs %.0f in %.0f rows; "
+                         "every changed row as runs: %.0f in %.0f rows",
+                         a->m_frames, a->m_tx / f, a->m_raw / f, a->m_list / f, a->m_runs / f, a->m_rrows / f,
+                         a->m_btx / f, a->m_bbytes / f, a->m_bruns / f, a->m_brows / f, a->m_aruns / f, a->m_arows / f);
+                say(a, msg);
+            }
+        }
     } else {
         if (dbg_write_sram(a->d, base, buf, n))
             return -4;
@@ -513,15 +591,21 @@ static PollResult stage_a(PiAccel *a, const Header *h, int seq)
             sky = h->view_h;
         int nvw = h->vision == VM_NV_GREEN && (h->flags & FLAG_WALL);  /* (night vision: the wall above the
                                                                         * horizon black, as its near cells) */
-        memset(buf, nvw ? NV_FACE : h->sky, (size_t)sky * 256);
-        memset(buf + sky * 256, h->ground, (size_t)(h->view_h - sky) * 256);
-        city_dots(&view, &city, h->dot_r, h->dot, buf);
+        int mw = (h->vision == VM_NV_MONO || h->vision == VM_THERMAL) && (h->flags & FLAG_WALL);   /* (the far
+                                                                       * wall's shade) */
+        memset(buf, nvw ? NV_FACE : mw ? MONO_RAMP(MONO_WALL(8)) : h->sky, (size_t)sky * 256);
+        int dark = h->vision == VM_NV_GREEN;   /* (night vision green: the roads black, no street dots) */
+        memset(buf + sky * 256, dark ? NV_FACE : h->ground, (size_t)(h->view_h - sky) * 256);
+        if (!dark)
+            city_dots(&view, &city, h->dot_r, h->dot, buf);
     }
     fill_windows(view.win_far > 0 ? &view : NULL);
     fill_nv(a->fill && h->vision == VM_NV_GREEN);   /* (night vision, green: the buildings as outlines) */
+    fill_mono(a->fill && (h->vision == VM_NV_MONO || h->vision == VM_THERMAL));  /* (by distance) */
     if (h->vision != a->last_vision) {   /* (a change of vision mode: in the log, quiet or not) */
         static const char *const names[] = {"normal", "night vision green (the Pi drawing: outlines)",
-                                            "night vision monochrome", "thermal"};
+                                            "night vision monochrome (the Pi drawing: by distance)",
+                                            "thermal (the Pi drawing: by distance)"};
         char msg[80];
         snprintf(msg, sizeof msg, "vision: %s", h->vision < 4 ? names[h->vision] : "?");
         if (a->last_vision >= 0 || h->vision)

@@ -111,5 +111,42 @@ def test_pitched_occlusion():
     zp.check(not bad, f"pitched occlusion changed {len(bad)} views: {bad[:4]}")
 
 
+
+
+def test_lighting():
+    """The buildings' sides lit (light_frame, zpolice.asm: light_axis 0 the Z sides, 1 the X, 2 both): by the city's
+    time of day (CITYnn.ZPC +16: day and dusk 0, dawn 1, night 2), and at night by the heading, both lit within
+    LIGHT_BAND of 45 degrees; the picture's sides as it says"""
+    with zp.SD() as sd:
+        cpu = zp.machine(sd)
+        zp.start_game(cpu)
+        for n, want in ((1, 0), (2, 0), (3, 2), (4, 1)):
+            with open(os.path.join(zp.ROOT, "ZPDATA", f"CITY{n:02d}.ZPC"), "rb") as f:
+                zp.check(f.read()[16] == want, f"city {n}: its lighting byte isn't {want}")
+        band = sym["LIGHT_BAND"]
+        cases = [(0, 0, 0), (0, 64, 0), (1, 0, 1), (1, 200, 1)]
+        for yaw in sorted(set(range(20, 50)) | set(range(88, 106)) | set(range(0, 256, 8))):
+            t = (yaw + 32) & 127
+            near = t < band or t >= 128 - band or 64 - band <= t < 64 + band
+            cases.append((2, yaw, 2 if near else 0 if t < 64 else 1))
+        for light, yaw, want in cases:
+            cpu.wr(sym["city_light"], light)
+            zp.set_camera(cpu, 32 << 16 | 0x8000, 33 << 16 | 0x8000, 100, yaw, 0)
+            step_frame(cpu)
+            got = cpu.rd(sym["light_axis"])
+            zp.check(got == want, f"city_light {light}, yaw {yaw}: light_axis {got}, not {want}")
+        # the night's two steps through 45 degrees: Z lit, both, X lit, never X and Z swapped at once
+        seq = [c[2] for c in cases if c[0] == 2 and 20 <= c[1] < 50]
+        zp.check(all(abs(a - b) != 1 or 2 in (a, b) for a, b in zip(seq, seq[1:])), f"night: {seq}")
+
+
+def step_frame(cpu):
+    """one more frame shown"""
+    flips = []
+    cpu.on_flip = lambda b: flips.append(1)
+    while not flips:
+        cpu.step()
+
+
 if __name__ == "__main__":
     zp.main(globals())

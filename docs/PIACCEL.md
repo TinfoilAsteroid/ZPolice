@@ -306,11 +306,39 @@ The Pi logs each change of vision mode ("vision: ..."), and the log's GAME line 
 
 With the Pi drawing the view and the vision mode night vision green (`vision_mode` 1, posted by the Next each frame at mailbox byte 128, `PIMB_VISION`), `fill_frame` (pi/c/fill.c, `fill_nv`) draws each building's faces black and its edges green, with no lighting:
 
-- **Colours:** entries every vision palette keeps (tools/visionpal.py `KEEP`): faces `NV_FACE` 39 (MAP_BG, black), edges `NV_EDGE` 15 (HUD_COL, bright green), the window panes' outlines `NV_WIN` 51 (MAP_ZOMBIE_MID, mid green). The sky, ground, street dots and figures keep the night vision palette's colours. The perimeter wall above the horizon (SKY_IS_WALL) is black too, like its near cells.
+- **Colours:** entries every vision palette keeps (tools/visionpal.py `KEEP`): faces `NV_FACE` 39 (MAP_BG, black), edges `NV_EDGE` 15 (HUD_COL, bright green), the window panes' outlines `NV_WIN` 51 (MAP_ZOMBIE_MID, mid green). The ground (the roads) is black too, with no street dots (from 2026-12-23: less to send). The sky and figures keep the night vision palette's colours. The perimeter wall above the horizon (SKY_IS_WALL) is black too, like its near cells.
 - **Edges:** each face's, a line after it is filled, so nearer faces cover them as they do the faces. Edges the clipping made (the screen's edges, the near plane: both ends on one clip plane) aren't drawn (`Entry.cut`, `cut_edges` in city.c).
 - **Windows:** on the buildings that have them (city_map bit 5, within PI WINDOWS), each pane's outline: the pixels where a row's panes start or end, across or down.
 - **Cost:** the same maths as the flat view and the windows, plus the lines; the view's changes are a little more broken up, so a little more over the link. Not yet measured on a real Next.
 - Without the Pi drawing (no Pi, or PI FILL off) night vision is still the palette's alone: a TODO item.
+
+### Night vision monochrome and thermal by distance (2026-12-23)
+
+With the Pi drawing the view and the vision mode night vision monochrome (`vision_mode` 2), each building is shaded by its distance from the VTOL, not by its colour family: the nearer, the lighter.
+
+- **Distance:** in cells, the larger of across and along between the building's cell and the camera's (its own cell counted as 1): `Entry.dist` (city.c).
+- **Greys (0 black .. 7 white):** walls 6, 5, 4, 3, then 2 from 5 cells on; each roof the shade of the walls a cell nearer: 7, 6, 5, 4, then 3 (`MONO_WALL`, `MONO_ROOF`, piaccel.h). One grey for all of a building's walls: no lighting. Windows two greys darker than their wall. The landing pad and the terraces keep their colours. The far perimeter wall standing for the sky (SKY_IS_WALL) is grey 2, as the furthest walls; the roads are grey 1 in the monochrome palette (they were 2: the far walls ran into them).
+- **The ramp:** 8 entries only the monochrome palette has as greys, entries 0-2 of colour families 16-18 (kept free; `MONO_RAMP` in piaccel.h and tools/visionpal.py, the same: `test_c_mono`). A hand-tuned LEVELnn_NVM.json gets them too (gentables.py).
+- **Thermal** the same, in blues: the same entries are a blue ramp in the thermal palette (`visionpal.RAMP["THM"]`, dark to light blue); its roads stay (0, 0, 1). Figures stay warm, as before.
+- Without the Pi drawing, monochrome and thermal are still the palettes' alone (each family's brightness).
+- `test_c_mono`: in both modes no building colour left, four or more shades used, the same monsters drawn, the ramps in every level's palettes.
+
+### Rows as packed runs (`LIST_RUNS`, 2026-12-23)
+
+A real Next's night vision green frames were 18.7-23.1 ms against 8-10 in normal vision, the Pi sending 3.3-5 KB a frame: thin outlines that move break rows into more than `RAW_SPANS` (20) pieces, and those rows went as pixels (the unchanged ones between the changes sent too). Measured in the emulator first (`--measure-nv`: each frame's sending worked out three ways, in the log), against the Next's own costs (16.9 us a transfer, 1.53 us a byte):
+
+| A frame's link | Turning, level 10 | Cruising, level 10 | Hovering |
+|---|---|---|---|
+| As it was | 4.8 ms | 6.9 ms | 0.03 ms |
+| The Next clearing the view black, the Pi sending what isn't | 22 ms + the clear (~4.7 ms) | 20 ms + the clear | 31 ms + the clear |
+| The same, the green as packed runs | 3.8 ms + the clear | 3.5 ms + the clear | 3.2 ms + the clear |
+| **What changed, the broken rows as packed runs** | **3.1 ms** | **3.7 ms** | **0.03 ms** |
+
+So the rows too broken up go in the first list as `LIST_RUNS` (`$89`): the row, how many runs (1-255), the row's 4 colours, then 2 bytes a run: x, and the colour (0-3) << 6 | the length - 1 (1-64 pixels; a run may take in unchanged pixels of its own colour). `pl_runs` (pi_draw.asm) plots them straight into the row. A row of more than 4 colours or 255 runs, or past the list's room, still goes as pixels (`encode_runs`, fill.c). In every vision mode: normal vision's windows break rows up too. `--no-runs`: as pixels.
+
+The roads black in night vision: when turning, the pixels' bytes about 60% fewer again (the street dots).
+
+`test_c_runs`: night vision with windows, hovering and firing then turning, every frame's picture exactly the whole view's, with DMA+ and without, and as with the rows as pixels; the view's bytes a frame turning 2,900-3,350 against 8,400-9,000 as pixels.
 
 ### After F15 and F16 (real Next, 2026-12-21)
 

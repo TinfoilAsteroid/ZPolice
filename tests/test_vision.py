@@ -64,7 +64,7 @@ def test_why_not_loaded():
     was the wrong size (the bytes read), 3 its header was wrong; whole, vis_ok 1 and the size read.  N does nothing
     without them, whatever's owned"""
     whole = None
-    for case in ("whole", "missing", "short", "header"):
+    for case in ("whole", "missing", "short", "long", "header"):
         sd = zp.SD()
         try:
             p = sd.path("LEVEL01.ZPV")
@@ -74,17 +74,20 @@ def test_why_not_loaded():
                 os.remove(p)
             elif case == "short":
                 open(p, "wb").write(data[:1000])
+            elif case == "long":
+                open(p, "wb").write(data + b"X")
             elif case == "header":
                 open(p, "wb").write(b"XXXX" + data[4:])
             cpu = zp.machine(sd)
             zp.start_game(cpu)
             cpu.wr(sym["vision_owned"], VIS_ALL)
-            got = (cpu.rd(sym["vis_ok"]), cpu.rd(sym["vis_why"]), cpu.rd16(sym["vis_code"]))
-            want = {"whole": (1, 0, whole), "short": (0, 2, 1000), "header": (0, 3, whole)}.get(case)
+            got = (cpu.rd(sym["vis_ok"]), cpu.rd(sym["vis_why"]), cpu.rd16(sym["vis_code"]), cpu.rd16(sym["vis_fsize"]))
+            want = {"whole": (1, 0, whole, whole), "short": (0, 2, 1000, 1000), "long": (0, 2, whole, whole + 1),
+                    "header": (0, 3, whole, whole)}.get(case)
             if case == "missing":
-                zp.check(got[:2] == (0, 1) and got[2] != 0, f"{case}: (vis_ok, why, code) {got}")
+                zp.check(got[:2] == (0, 1) and got[2] != 0, f"{case}: (vis_ok, why, code, size) {got}")
             else:
-                zp.check(got == want, f"{case}: (vis_ok, why, code) {got}, not {want}")
+                zp.check(got == want, f"{case}: (vis_ok, why, code, size) {got}, not {want}")
             press_n(cpu)
             zp.check(cpu.rd(sym["vision_mode"]) == (1 if case == "whole" else 0), f"{case}: N gave mode "
                      f"{cpu.rd(sym['vision_mode'])}")
@@ -107,6 +110,27 @@ def test_short_reads():
         press_n(cpu)
         zp.check(cpu.rd(sym["vision_mode"]) == 1, "N: not night vision")
         zp.check(shown(cpu) == zpv(sd, 1), "night vision's palette isn't the level's")
+    finally:
+        sd.close()
+
+
+def test_stalled_reads():
+    """On a real Next the LEVELnn.ZPV reads stopped at 596 bytes and then gave none, whether straight into ll_vbuf
+    (slot 6) or through slot 4, so the vision palettes never loaded.  With nexsim doing that, vis_load reads the
+    rest after opening the file again and seeking to where it stopped, and the log has where (vis_stall) and the
+    tries again (vis_retry)"""
+    sd = zp.SD()
+    try:
+        cpu = zp.machine(sd)
+        cpu.esx_stall_at = 596
+        zp.start_game(cpu)
+        got = (cpu.rd(sym["vis_ok"]), cpu.rd(sym["vis_why"]), cpu.rd16(sym["vis_code"]), cpu.rd(sym["gfx_ok"]),
+               cpu.rd16(sym["vis_stall"]), cpu.rd(sym["vis_retry"]))
+        zp.check(got == (1, 0, 2056, 1, 596, 1), f"(vis_ok, why, code, gfx_ok, stall, retries) {got}, not "
+                 f"(1, 0, 2056, 1, 596, 1)")
+        cpu.wr(sym["vision_owned"], VIS_ALL)
+        press_n(cpu)
+        zp.check(cpu.rd(sym["vision_mode"]) == 1 and shown(cpu) == zpv(sd, 1), "N: not the level's night vision")
     finally:
         sd.close()
 

@@ -48,6 +48,7 @@ TRIG = 44               # Z80, each frame: sin_y, cos_y, sin_p, cos_p, S7.8
 LIST_LEN = 52           # Pi: DW the list's bytes, its end mark included
 STATS = 54              # Pi: DW ms, DW frames, DW errors, DW polygons
 HTAB = 64               # Z80, each frame: htab, the 32 building heights (bank 5, where it is, is out of the Pi's reach)
+LIGHT = 129             # Z80, each frame: light_axis, the buildings' sides lit (0 Z, 1 X, 2 both)
 VISION = 128            # Z80, each frame: vision_mode (pi/c: night vision green drawn as outlines)
 CFG_WIN = 136           # Z80, with the settings: PI WINDOWS, the walls' windows to so many cells, 0 none (pi/c)
 CFG_SEQ = 137           # Z80, each level: the settings' count (pi_level), then the settings:
@@ -91,6 +92,7 @@ LIST_DEVIL = 0x85       # the devil: its record
 LIST_PARTS = 0x86       # particles: pixels across, how many, then x, row, colour each
 LIST_LINE = 0x87        # a line: x, row, x, row, colour
 LIST_SPANS = 0x88       # as a strip
+LIST_RUNS = 0x89        # one row's runs: row, how many, 4 colours, then x and colour << 6 | length - 1 each
 
 ERR_INTERNAL = 1        # ERROR's codes: the maths failed,
 ERR_BAD_MAILBOX = 2     #   a value out of range,
@@ -115,6 +117,7 @@ class Header:
         self.grid, self.view_h, self.view_cy, self.near, self.void, self.flags = r[GRID:FLAGS + 1]
         self.horizon, self.canvas_page, self.grey = r[HORIZON], r[CANVAS_PAGE], r[GREY]
         self.map_ver, self.figs_seq = r[MAP_VER], r[FIGS_SEQ]
+        self.light = r[LIGHT] if len(r) > LIGHT else 0
         c = r[CAMERA:CAMERA + 12]
         self.cam_x = c[0] | c[1] << 8 | c[2] << 16          # world units * 256
         self.cam_z = c[3] | c[4] << 8 | c[5] << 16

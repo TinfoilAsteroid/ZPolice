@@ -4,6 +4,49 @@ Completed items moved from TODO.md, under the same headings.
 
 ## Pi accelerator (2026-11-25)
 
+- (Done 2026-12-23, start-up: each stage of starting the Pi on the screen,
+  for a KS2 that crashed at start-up: the interface switched on, each UART
+  speed tried, the shell found, ready, the version checked, each part sent,
+  the md5 check, launched, the handshake; each result over its stage in
+  green, or red and why; the last left 1.5 s to read (`pd_boot_show`,
+  `pi_deploy_boot`, pi_deploy.asm; docs/PI_HOWTO.md). And before anything is
+  sent, the shell checked ready: `/ram` there and writable, `base64`,
+  `md5sum`, `pgrep`, `pkill`, `nohup` there (ZP7Y; ZP6F: nothing sent). Only
+  at start-up: a level's start and key 9's D still say nothing.
+  test_deploy, test_deploy_not_ready, test_deploy_no_pi.)
+- (Done 2026-12-23, the buildings' lighting by time of day: each building
+  chose its darker side by the camera's distance to each side's plane, so
+  the nearer side was always the darker, neighbours on a street were shaded
+  oppositely and a building's sides swapped as the VTOL crossed its
+  diagonal. Now every building alike (`light_frame`, zpolice.asm; the city
+  file's byte +16, from its time of day): day and dusk the Z sides light and
+  the X sides dark, dawn the X sides light, night by the heading (the sides
+  faced most light; within LIGHT_BAND, ~5.6 degrees, of 45 both light, so
+  the swap is two steps). The Z80, the C and the Python Pi alike (mailbox
+  byte 129, PIMB_LIGHT). The render references saved again (level 1, London,
+  day); test_render's test_lighting.)
+- (Done 2026-12-23, night vision monochrome and thermal (in blues) by
+  distance, the Pi drawing the view: each building's greys by its distance in cells from the VTOL, nearer
+  lighter (walls 6, 5, 4, 3, 2; each roof the shade of the walls a cell
+  nearer), from a grey ramp only the monochrome palette has (families
+  16-18); windows two greys darker; the monochrome roads grey 1. docs/PIACCEL.md;
+  test_c_mono.)
+- (Done 2026-12-23, night vision green cheaper to send: rows too broken up
+  for rectangles and spans go in the list as packed runs (`LIST_RUNS`, 2
+  bytes a run, `pl_runs` plots them) in every vision mode, not as pixels;
+  and the roads black in night vision green, no street dots. Measured in the
+  emulator first against the Next clearing the view black each frame (far
+  worse: `--measure-nv`). Turning with windows, 2,900-3,350 view bytes a
+  frame against 8,400-9,000. test_c_runs.)
+- (Done 2026-12-23, **fixed for good:** the vision palettes still read 596
+  bytes on a real Next, through slot 4 as well. vis_load reads LEVELnn.ZPV in
+  256-byte pieces, each from its place, never asking for more than is left
+  (the old read asked for one byte more than the file, to catch a longer
+  one: esxDOS's size says that now); a piece that doesn't come is tried again
+  with the file opened again, up to 8 times. The GAME line has where the
+  reads first stalled and the tries (0 and 0 on the Next since), and the
+  build's date. nexsim can stall a .ZPV read (`esx_stall_at`);
+  test_stalled_reads.)
 - (Done 2026-12-22, **fixed:** night vision and thermal did nothing on a real
   Next: the level's vision palettes didn't load, as F_READ returned 596 of
   LEVELnn.ZPV's 2,056 bytes (a real Next may return fewer before the end).

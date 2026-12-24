@@ -1028,10 +1028,12 @@ start:
         call fonts_load                 ; 320x256.asm; after the seed: R
         nextreg OCC_MMU,PAGE_OCC0       ; counts the code before it)
     IFDEF PI_ACCEL
+        nextreg LOGIC_MMU,PAGE_PIDEPLOY ; each stage on the ULA screen, from
+        call pd_boot_show               ; here (pi_deploy.asm)
         call pi_init                    ; the Pi debug interface on, no Pi
                                         ; yet (piaccel.asm)
         nextreg LOGIC_MMU,PAGE_PIDEPLOY ; the Pi's program sent over its
-        call pi_deploy                  ; UART and started, if there's a Pi
+        call pi_deploy_boot             ; UART and started, if there's a Pi
     ENDIF                               ; (pi_deploy.asm)
         nextreg CODE_MMU,PAGE_INPUT     ; the extended keys only in their own
         call kbd_double_on              ; banks (BREAK, the pause key, not
@@ -2751,7 +2753,42 @@ bld_height:
 ;==============================================================================
 ; Per-frame view setup: trig, rotated building edge vectors, horizon
 ;==============================================================================
+;------------------------------------------------------------------------------
+; The buildings' lighting this frame (city.asm's shading, and the Pi's):
+; light_axis 0 the Z sides light and the X sides dark, 1 the X sides light,
+; 2 both light.  By day and dusk the city's Z sides, at dawn its X sides
+; (city_light, from its file: gentables.py LIGHT); at night the sides the
+; heading faces most, both light within LIGHT_BAND of 45 degrees so the
+; swap is two steps, never both sides at once.
+;------------------------------------------------------------------------------
+LIGHT_BAND      equ 4               ; yaw units (256 a turn): ~5.6 degrees
+light_frame:
+        ld a,(city_light)
+        cp 2
+        jr c,.set                       ; day, dusk, dawn: as the city says
+        ld a,(yaw)
+        add a,32
+        and 127                         ; under 64: facing more along Z
+        ld b,a
+        cp LIGHT_BAND
+        jr c,.both
+        cp 128-LIGHT_BAND
+        jr nc,.both
+        sub 64-LIGHT_BAND
+        cp 2*LIGHT_BAND
+        jr c,.both                      ; (near 45 degrees)
+        ld a,b
+        cp 64
+        ld a,0
+        jr c,.set                       ; along Z: its sides lit
+        inc a
+        jr .set
+.both:  ld a,2
+.set:   ld (light_axis),a
+        ret
+
 setup_frame:
+        call light_frame
         ld a,(yaw)
         call get_sin
         ld (sin_y),hl
@@ -3044,11 +3081,17 @@ VM_THERMAL      equ 3                   ; (VIS_THERMAL): mode n has bit n-1
 VM_MODES        equ 4                   ;   of vision_owned
         ASSERT VIS_NV_GREEN == 1<<(VM_NV_GREEN-1) && VIS_NV_MONO == 1<<(VM_NV_MONO-1)
         ASSERT VIS_THERMAL == 1<<(VM_THERMAL-1)
+city_light: db 0                        ; the city's lighting (CITYnn.ZPC +16:
+                                        ;   load_level): 0 Z sides, 1 X, 2 heading
+light_axis: db 0                        ; this frame's (light_frame)
 vision_mode: db VM_NORMAL
 vis_ok:     db 0                        ; 1: this level's vision palettes loaded
 vis_why:    db 0                        ;   if not, why (vis_load: 1 the file
 vis_code:   dw 0                        ;   couldn't be opened or read, the
                                         ;   error; 2 its size; 3 its header)
+vis_fsize:  dw 0                        ;   and its size as esxDOS says
+vis_stall:  dw 0                        ;   where its reads first stalled (0 none)
+vis_retry:  db 0                        ;   and the tries again (vis_load)
 boost_fitted: db 0                      ; 1: the booster module (salvage)
 boost_fuel: db 0                        ; its fuel, 0..BOOST_FUEL_MAX
 boost_on:   db 0                        ; 1: boosting (speed BOOST_SPEED)

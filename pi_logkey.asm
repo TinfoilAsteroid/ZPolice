@@ -148,16 +148,22 @@ pk_nums:
         db 1                            ;   palettes aren't there, why
         dw vis_why                      ;   (vis_load: 1 open or read, with
         db 1                            ;   the error; 2 the size, read;
-        dw vis_code                     ;   3 the header)
+        dw vis_code                     ;   3 the header), and the file's
+        db 2                            ;   size
+        dw vis_fsize
         db 2
+        dw vis_stall                    ; where its reads first stalled,
+        db 2                            ;   and the tries again
+        dw vis_retry
+        db 1
 PK_NUMS         equ ($-pk_nums)/3
         ASSERT PIMB_CFG_FILL == PIMB_CFG_QUIET+1
 pk_sent:        dw 0
 pk_stats:       ds 6
 t_game:         db "echo 'GAME: MARK "
 t_mark:         db "-; FILL, QUIET; SENT FILL, QUIET; PI FRAMES, MISSED; PI MS, FRAMES, ERRORS; "
-                db "VISION OWNED, PALETTES, MODE, WHY NOT, CODE: ", 0
-t_game_end:     db "' > /ram/zpgame", 13, 0
+                db "VISION OWNED, PALETTES, MODE, WHY NOT, CODE, FILE SIZE, STALLED AT, RETRIES: ", 0
+t_game_end:     db "BUILT ", __DATE__, " ", __TIME__, "' > /ram/zpgame", 13, 0   ; (which game ran)
 
 t_results:      dw t_saved_d, t_saved, t_no_times, t_no_pi, t_no_gather, t_no_file, t_no_write, t_lost
         ASSERT $ - t_results == 2*(PLOG_LOST+1)

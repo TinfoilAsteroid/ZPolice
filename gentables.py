@@ -136,7 +136,10 @@ lines.append("")
 #   +5   1    city number
 #   +6   8    city name, ASCII, space padded
 #   +14  2    sky colour: RRRGGGBB, then the low blue bit (as NextReg $44)
-#   +16  16   (reserved, 0)
+#   +16  1    the buildings' lighting (LIGHT, by its time of day): 0 the Z
+#             sides light, the X sides dark; 1 the X sides light; 2 by
+#             the heading (light_frame, zpolice.asm)
+#   +17  15   (reserved, 0)
 #   +32  512  Layer 2 palette: 256 RRRGGGBB / low-blue-bit pairs
 #   +544 4096 city_col
 #   +4640 4096 city_map: the cell codes, bit 5 (CELL_WINDOWS) set on a
@@ -472,6 +475,10 @@ def pal_pair(c):
 # The cities: name, time of day, sky colour, seeds (map, rat runs, colours,
 # palette).  City 1 is the original city (the original seeds, daylight).
 CITY_LEVELS = 5                        # each city is played for 5 levels
+# The buildings' lighting by time of day (CITYnn.ZPC +16): before the night
+# (day, dusk) the Z sides lit, after it (dawn) the X sides, at night by the
+# heading (the sides faced lit)
+LIGHT = {'day': 0, 'dusk': 0, 'dawn': 1, 'night': 2}
 CITIES = [
     ("LONDON",   'day',   (0, 0, 3), (1984, 4096, 2084, 4242)),
     ("PARIS",    'dusk',  (6, 3, 2), (1789, 1871, 1944, 1968)),
@@ -597,7 +604,7 @@ def city_from_text(text):
     key = lambda i, k: field(ln[i], k)
     n = int(key(0, "CITY"))
     name = key(1, "NAME")
-    key(2, "TIME")
+    tod = key(2, "TIME")
     sky = tuple(int(v) for v in key(3, "SKY").split())
     assert ln[4] == "PALETTE"
     pal = []
@@ -630,7 +637,7 @@ def city_from_text(text):
             if ch == "W":
                 city[z * GRID + x] |= citymap.CELL_WINDOWS
     assert ln[i + 1 + GRID] == "END"
-    hdr = b"ZPCY" + bytes((1, n)) + name.ljust(8).encode() + pal_pair(sky) + bytes(16)
+    hdr = b"ZPCY" + bytes((1, n)) + name.ljust(8).encode() + pal_pair(sky) + bytes((LIGHT[tod],)) + bytes(15)
     return n, hdr + b"".join(pal_pair(c) for c in pal) + bytes(col) + bytes(city)
 
 # The level files: their format, reading and checking are in tools/levelfile.py
@@ -702,7 +709,7 @@ for n, (name, tod, sky, (s_map, s_rat, s_col, s_pal)) in enumerate(CITIES, 1):
         print(f"{name}: {len(city_palettes[n])} colour families set by hand")
     spritefile.apply_palette(pal, SPR_PAL)     # the figures' colours (entries 192-247)
     city_final[n] = list(pal)          # (the levels' vision palettes start from it)
-    hdr = b"ZPCY" + bytes((1, n)) + name.ljust(8).encode() + pal_pair(sky) + bytes(16)
+    hdr = b"ZPCY" + bytes((1, n)) + name.ljust(8).encode() + pal_pair(sky) + bytes((LIGHT[tod],)) + bytes(15)
     assert len(hdr) == 32
     data = hdr + b"".join(pal_pair(c) for c in pal) + bytes(col) + bytes(city)
     assert len(data) == 32 + 512 + 2 * GRID * GRID
@@ -851,6 +858,9 @@ for lv in range(1, CITY_LEVELS * len(CITIES) + 1):
             if errs:
                 raise SystemExit(f"{vpath}: the palette can't be used:\n  " + "\n  ".join(errs))
             gen = list(vd["pal"])
+            if mode in visionpal.RAMP:  # (the Pi's ramp by distance: always)
+                for v, i in enumerate(visionpal.MONO_RAMP):
+                    gen[i] = visionpal.RAMP[mode][v]
             vision_hand += 1
         palettes.append(gen)
     write_data(f"LEVEL{lv:02d}.ZPV", visionpal.binary(lv, palettes))

@@ -3190,10 +3190,15 @@ behind.
 
 * **Shading:** each building has a colour family (see Tuning).
   * The roof uses the lighter shade.
-  * When two sides are visible, the one the camera sees more squarely (the
-    camera is further from its plane) uses the base colour, and the other
-    the darker shade.
-  * With one side visible, that side uses the base colour.
+  * The sides by the city's time of day, the same for every building (the
+    city file's lighting byte, from gentables.py `LIGHT`; `light_frame`):
+    by day and at dusk the Z sides (north and south) use the base colour and
+    the X sides (east and west) the darker shade; at dawn the other way
+    round; at night the sides the heading faces most use the base colour,
+    and within about 5.6 degrees of 45 both sides do, so turning through 45
+    one side changes, then the other, never both at once.
+  * The perimeter wall: every side in the base colour (the wall-coloured
+    sky).
 * **Faces fully on screen:** fill and outline straight from the cached
   projected corners.
 * **Faces crossing the frustum:**

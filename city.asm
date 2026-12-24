@@ -2733,54 +2733,29 @@ draw_bld:
         or a
         ret nz
 
-        ; Shading: the roof is lighter; of the visible sides, the one the
-        ; camera sees most squarely (furthest from its plane) is the base
-        ; colour and the other is darker.
+        ; Shading: the roof is lighter; the sides light or dark by this
+        ; frame's lighting (light_axis, light_frame in zpolice.asm: the
+        ; city's time of day, or at night the heading)
         ld a,(bld_col)
         or SHADE_ROOF
         ld (col_top),a
-        ld a,(bld_col)
-        or SHADE_FACE
-        ld (col_x),a
-        ld (col_z),a
-        ld a,(bld_vis)
-        and %00000011
-        jr z,.shd                       ; only a Z side (or none)
-        ld a,(bld_vis)
-        and %00001100
-        jr z,.shd                       ; only an X side
-        ; both an X and a Z side: compare camera distances to the planes
-        ld hl,(bld_x0)
-        ld de,(cam_x+1)
-        or a
-        sbc hl,de                       ; x0 - camX  (> 0 when -X visible)
-        ld a,(bld_vis)
-        rra
-        jr c,.dx
-        ld hl,(cam_x+1)
-        ld de,(bld_x1)
-        or a
-        sbc hl,de                       ; camX - x1
-.dx:    push hl
-        ld hl,(bld_z0)
-        ld de,(cam_z+1)
-        or a
-        sbc hl,de                       ; z0 - camZ
-        ld a,(bld_vis)
-        bit 2,a
-        jr nz,.dz
-        ld hl,(cam_z+1)
-        ld de,(bld_z1)
-        or a
-        sbc hl,de                       ; camZ - z1
-.dz:    pop de                          ; DE = X distance, HL = Z distance
-        or a
-        sbc hl,de
         ld a,(bld_col)                  ; SHADE_DARK = 0
-        jr c,.zdark                     ; Z side is further round: darker
+        ld b,a
+        or SHADE_FACE
+        ld c,a
+        ld d,a                          ; D: X sides, E: Z sides
+        ld e,a
+        ld a,(light_axis)
+        or a
+        jr nz,.lx
+        ld d,b                          ; 0: the X sides dark
+.lx:    dec a
+        jr nz,.lz
+        ld e,b                          ; 1: the Z sides dark
+.lz:    ld a,d
         ld (col_x),a
-        jr .shd
-.zdark: ld (col_z),a
+        ld a,e
+        ld (col_z),a
 .shd:
     IFDEF SKY_IS_WALL
         ld a,(bld_wall)

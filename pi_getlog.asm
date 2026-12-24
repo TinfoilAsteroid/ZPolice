@@ -237,30 +237,6 @@ save_part:
         scf                             ; the card's full
         ret
 
-; HL -> digits: 5 characters, a 0 after them
-decimal:
-        ld de,digits
-        ld bc,-10000
-        call .d
-        ld bc,-1000
-        call .d
-        ld bc,-100
-        call .d
-        ld bc,-10
-        call .d
-        ld a,l
-        add a,"0"
-        ld (de),a
-        ret
-.d:     ld a,"0"-1
-.s:     inc a
-        add hl,bc
-        jr c,.s
-        sbc hl,bc                       ; (carry clear: put back)
-        ld (de),a
-        inc de
-        ret
-
 ; To the shell.  All that's printable and the line ends kept, the line ends as
 ; 1s (the terminal would turn them into two bytes); g: a part, its length and
 ; checksum (sum) before it.  ZP2=, ZP7G and ZP7E are never in the commands' own echo.
@@ -290,6 +266,5 @@ plog_part:      dw 0
 plog_tries:     db 0
 plog_len:       dw 0
 plog_sum:       dw 0
-digits:         ds 6
 plog_buf:       ds GL_PART
 plog_out:       ds GL_PART*2

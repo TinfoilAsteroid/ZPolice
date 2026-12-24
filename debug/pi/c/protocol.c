@@ -173,4 +173,5 @@ void header_read(Header *h, const uint8_t *r)
     for (int k = 0; k < 32; k++)
         h->htab[k] = s16(w16(r + MB_HTAB + 2 * k));
     h->vision = r[MB_VISION];
+    h->light = r[MB_LIGHT];
 }

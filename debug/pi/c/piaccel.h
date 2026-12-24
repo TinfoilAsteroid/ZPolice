@@ -90,6 +90,7 @@ int dbg_flush(PiDebug *d);
 #define MB_LIST_LEN 52
 #define MB_STATS 54
 #define MB_HTAB 64
+#define MB_LIGHT 129                     /* the buildings' sides lit this frame: 0 Z, 1 X, 2 both (light_frame) */
 #define MB_VISION 128                    /* the vision mode (vision_mode), each frame: VM_NV_GREEN drawn as outlines */
 #define MB_CFG_WIN 136                   /* PI WINDOWS: the walls' windows to this many cells away; 0 none */
 #define MB_CFG_SEQ 137                   /* the Next's settings for the Pi, sent at each level's start */
@@ -156,6 +157,8 @@ int dbg_flush(PiDebug *d);
 #define LIST_PARTS 0x86                  /* pixels across, how many, then x, row, colour each */
 #define LIST_LINE 0x87                   /* x, row, x, row, colour */
 #define LIST_SPANS 0x88                  /* as a strip */
+#define LIST_RUNS 0x89                   /* one row's runs: row, how many (1-255), 4 colours, then x and
+                                          * (colour 0-3) << 6 | length - 1 each (a run 1-64 pixels) */
 #define ERR_INTERNAL 1
 #define ERR_BAD_MAILBOX 2
 #define ERR_LIST_FULL 3
@@ -171,6 +174,7 @@ typedef struct {
     int sin_y, cos_y, sin_p, cos_p;      /* S7.8 */
     int htab[32];
     int vision;                          /* vision_mode: 0 normal, VM_NV_GREEN, ... */
+    int light;                           /* MB_LIGHT */
 } Header;
 
 void header_read(Header *h, const uint8_t *raw);
@@ -180,9 +184,17 @@ void header_read(Header *h, const uint8_t *raw);
 /* Night vision, green (vision_mode VM_NV_GREEN), the Pi drawing: the buildings black, their edges and their
  * windows' outlines green.  Entries every vision palette keeps as they are (tools/visionpal.py KEEP). */
 #define VM_NV_GREEN 1
+#define VM_NV_MONO 2
+#define VM_THERMAL 3
 #define NV_FACE 39                       /* MAP_BG: black */
 #define NV_EDGE 15                       /* HUD_COL: bright green */
 #define NV_WIN 51                        /* MAP_ZOMBIE_MID: mid green */
+/* Night vision monochrome and thermal, the Pi drawing: each building's shade by its distance in cells from the VTOL
+ * (the nearer lighter), from a ramp only those palettes have (greys; thermal's blues), in colour families 16-18 (kept
+ * free: tools/visionpal.py MONO_RAMP, RAMP): shade v (0 darkest .. 7 lightest) at MONO_RAMP(v) */
+#define MONO_RAMP(v) ((uint8_t)(64 + (v) / 3 * 4 + (v) % 3))
+#define MONO_WALL(d) ((d) >= 6 ? 2 : 7 - (d))   /* a wall d cells away (1 or more): 6, 5, 4, 3, 2 ... */
+#define MONO_ROOF(d) ((d) >= 5 ? 3 : 8 - (d))   /*   its roof the shade of the walls a cell nearer: 7, 6, 5, 4, 3 ... */
 #define CELL 256                         /* world units a cell */
 #define WIN_FAR_DEFAULT (3 * CELL)       /* a wall's windows this near (--windows; the Next's PI WINDOWS 3) */
 
@@ -192,6 +204,7 @@ typedef struct {
     double ux, uz;                       /* the camera in world units (its fraction too, with the Pi's own trig) */
     double sy, cyw, sp, cp, cull_c;
     double win_far;                      /* walls with windows this near (world units, across the ground); 0 none */
+    int light;                           /* the sides lit: 0 the Z sides (the X dark), 1 the X sides, 2 both */
 } View;
 
 typedef struct {
@@ -219,6 +232,8 @@ typedef struct {
     int8_t face;                         /* a building's wall with windows: 0 -X, 1 +X, 2 -Z, 3 +Z; -1 none */
     int16_t fw, fs, fh;                  /*   its plane (x or z), where it starts along it, its height (world) */
     uint16_t cut;                        /* a polygon: bit k, its edge k to k + 1 made by clipping (no outline) */
+    uint8_t dist;                        /* a building's: 1 + its distance in cells from the camera's (the larger
+                                          * of across and along); 0 not a building (the pad, the terraces) */
 } Entry;
 
 typedef struct {
@@ -285,7 +300,9 @@ int encode_list(const Frame *f, uint8_t *out, size_t cap);
  * drew each pixel last (+1; 0 the background); roofs in grey if grey >= 0 */
 void fill_frame(const Frame *f, int view_h, int grey, uint8_t *buf, uint16_t *owner);
 void fill_windows(const View *v);
-void fill_nv(int on);                    /* 1: fill_frame draws night vision's outlines (NV_*) */       /* the walls' windows drawn by fill_frame from this camera (NULL: none) */
+void fill_nv(int on);                    /* 1: fill_frame draws night vision's outlines (NV_*) */
+void fill_mono(int on);                  /* 1: fill_frame shades the buildings by distance (MONO_*: monochrome,
+                                          * thermal) */       /* the walls' windows drawn by fill_frame from this camera (NULL: none) */
 /* The figures' list (--fill), with occlusion: each figure not wholly hidden, and after it what covers it: the pixels
  * of its rectangle that nearer buildings own, as rectangles and spans in buf's colours.  Its length (no LIST_END), or
  * -1 too long.  *figs, *redo: how many figures and other entries went in */
@@ -296,6 +313,11 @@ int encode_figs(const Frame *figs, const Placed *placed, const Frame *b, int vie
 #define RAW_SPANS 20
 int encode_changes(const uint8_t *buf, const uint8_t *need, int view_h, uint8_t *raw, uint8_t *out, size_t cap,
                    int *entries);
+/* The rows marked in raw (too broken up for encode_changes) as LIST_RUNS, as many as fit in cap, each done unmarked
+ * in raw: what's marked in need, runs of one colour (over unmarked pixels of their own colour too).  A row of more
+ * than 4 colours or 255 runs stays marked (as pixels).  The length */
+int encode_runs(const uint8_t *buf, const uint8_t *need, int view_h, uint8_t *raw, uint8_t *out, size_t cap,
+                int *rows);
 /* The list without what's hidden, for the Z80 to draw it all: the polygons that own a pixel of the frame and the
  * figures not wholly covered by polygons after them, in order; its length (no LIST_END), or -1 / -2 as encode_list.
  * f: the buildings and the figures; b: the buildings alone, as filled (owner[] counts by their ids) */
@@ -357,6 +379,11 @@ typedef struct {
     double st_period, st_ms, st_maths, st_send, st_wait, st_figs, t_start, t_wait;
     float st_gap[ST_MAX];                /* each frame's time, for how even they are */
     unsigned long st_rd, st_wr, st_sent, rd0, wr0;
+    int measure;                         /* --measure-nv: night vision green's sending, three ways, in the log */
+    int runs;                            /* --fill: rows too broken up as LIST_RUNS (the default; --no-runs: as
+                                          * pixels) */
+    int last_runs;                       /* the last frame's rows as runs */
+    unsigned long m_frames, m_tx, m_raw, m_list, m_runs, m_rrows, m_btx, m_bbytes, m_bruns, m_brows, m_aruns, m_arows;
     void (*log)(const char *text);
 } PiAccel;
 

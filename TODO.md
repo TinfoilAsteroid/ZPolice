@@ -137,20 +137,12 @@ edges a pixel out).
 - [ ] On hardware: the deploy against the real AlpineNext (its shell on the
   UART at start-up, the prompt, stty, busybox's base64 / md5sum / pgrep;
   how long it takes the Pi to boot, so the Pi is up before the game).
-- [ ] **Start-up: a "LOADING TO PI" message, and the Pi checked first**
-  (pi_deploy.asm, pi_uart.asm). Now `pi_deploy` tries each of AlpineNext's 8
-  UART speeds for the shell (about 0.8 s with no Pi), then uploads with only
-  the border's colours as progress, and `pi_deploy_again` tries again at each
-  level's start (the Pi takes 20-30 s to boot).
-  - Show "LOADING TO PI" (and how far: the chunks sent of PIUP.ZPD) while it
-    uploads, and say so when the Pi isn't there, isn't ready yet, or failed.
-  - Before uploading, check the Pi is present and ready: the hardware first
-    (is anything on the accelerator header? the Pi debug interface's version
-    and capabilities, as piaccel reads them, or the UART), then the shell up
-    and answering. Only then send PIVER.ZPD and PIUP.ZPD.
-  - No Pi hardware: skip the upload at once (no speed search, no wait), and
-    don't look again at each level's start. A Pi there but still booting:
-    look again later as now.
+- [ ] **Start-up: the Pi checked first** (pi_deploy.asm, pi_uart.asm). The
+  stages on the screen and the shell's ready check are done (DONE.md,
+  2026-12-23). Still: no Pi hardware, skip the upload at once (no speed
+  search, no wait), and don't look again at each level's start; a Pi there
+  but still booting, look again later as now. Needs a way to see the Pi from
+  the Next's side before the UART (is anything on the accelerator header?).
 - [x] (2026-12-01) The Pi draws the fills (pi/c): the polygons into the
   shadow Layer 2 (rows 0-127), the Z80 only the figures and the polygons
   over them (docs/PIACCEL.md, "The Pi filling the polygons"); pixel for
@@ -491,12 +483,20 @@ What's left:
   each face filled black (MAP_BG) and its edges drawn after it (draw_line,
   skipping the edges the clipping made): measure the cost first. Night vision
   monochrome likewise (white or grey lines), if wanted.
-- [ ] **Buildings' lighting: the nearer face(s) not always the lighter.** The
-  rule (city.asm, and city.c's `building`): with an X and a Z side both seen,
-  the one seen less squarely (the smaller distance across) is darker; the
-  user sees it pick inconsistently. Review the rule in both, against
-  pictures from several headings, and whether the roof and the sides should
-  depend on the heading rather than the distances.
+- [ ] **Monochrome and thermal by distance without the Pi drawing** (done with it,
+  2026-12-23: DONE.md). The Z80 would need each building's distance for its
+  colour (the ramp's entries are in every monochrome palette already).
+- [ ] **The keys file and the font read one byte past their size** (kd_load,
+  the font's fh_load: KF_SIZE+1, FLSIZE+1, to catch a longer file), as the
+  vision palettes' read did when a real Next returned it short. Neither has
+  failed yet; read them exactly, and check the size with esxDOS's (fh_size),
+  as vis_load does.
+- [ ] **Measure night vision on a real Next after the packed runs** (2026-12-23):
+  green was 18.7-23.1 ms a frame, 3.3-5 KB sent; the emulator says about a
+  third of the bytes now.
+- [x] (2026-12-23) **Buildings' lighting: the nearer face(s) not always the
+  lighter** (DONE.md): by the city's time of day now, at night by the
+  heading.
 
 ### B. The game's logic and the HUD (every build)
 

@@ -33,10 +33,11 @@ pl_next:
         ex (sp),hl
         ret                             ; (HL -> its first byte)
 pl_tab: dw pl_fig, pl_rect, pl_strip, pl_dots, pl_spr, pl_devil, pl_parts
-        dw pl_line, pl_spans
+        dw pl_line, pl_spans, pl_runs
         ASSERT PI_LIST_FIG == $80 && PI_LIST_RECT == $81 && PI_LIST_STRIP == $82
         ASSERT PI_LIST_DOTS == $83 && PI_LIST_SPR == $84 && PI_LIST_DEVIL == $85
         ASSERT PI_LIST_PARTS == $86 && PI_LIST_LINE == $87 && PI_LIST_SPANS == $88
+        ASSERT PI_LIST_RUNS == $89
 
 ; A polygon: n, its colour, n x (x, y)
 pl_poly:
@@ -216,6 +217,55 @@ pl_dots:
         pop hl
         djnz .dl
         jp pl_next
+
+; One row's runs (a row too broken up for rectangles and spans: night
+; vision's outlines, the windows): row, how many (1-255), 4 colours, then x
+; and (colour 0-3) << 6 | length - 1 each, plotted straight into the row
+pl_runs:
+        ld a,(hl)                       ; the row
+        inc hl
+        ld c,(hl)                       ; C: how many
+        inc hl
+        push hl
+        call seg_map                    ; (keeps BC, DE, L)
+        pop hl
+        ld d,a                          ; D: the row in its section
+        ld a,(hl)                       ; the 4 colours
+        inc hl
+        ld (pr_col),a
+        ld a,(hl)
+        inc hl
+        ld (pr_col+1),a
+        ld a,(hl)
+        inc hl
+        ld (pr_col+2),a
+        ld a,(hl)
+        inc hl
+        ld (pr_col+3),a
+.run:   ld e,(hl)                       ; x
+        inc hl
+        ld a,(hl)                       ; its colour and length
+        inc hl
+        push hl
+        ld b,a
+        rlca
+        rlca
+        and 3
+        ld hl,pr_col
+        add hl,a
+        ld a,b
+        and 63
+        inc a
+        ld b,a                          ; B: the length, 1-64
+        ld a,(hl)
+        pop hl
+.px:    ld (de),a
+        inc e
+        djnz .px
+        dec c
+        jr nz,.run
+        jp pl_next
+pr_col: ds 4                            ; pl_runs: the row's colours
 
 ; A figure the Pi has placed: its record (a monster's; 128 up a human), centre
 ; column, top row (can be off the view: -31 up), rows (its projected height),

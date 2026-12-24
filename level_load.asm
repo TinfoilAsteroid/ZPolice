@@ -27,6 +27,7 @@ LVF_CHG_MAX     equ 64
 LVF_MAX         equ LVF_CHG+4*LVF_CHG_MAX
 ; City file
 CTF_SKY         equ 14              ; sky colour: RRRGGGBB, low blue bit
+CTF_LIGHT       equ 16              ; the buildings' lighting (city_light)
 CTF_PAL         equ 32              ; the palette, 256 pairs
 CTF_DATA        equ CTF_PAL+512     ; then city_col, city_map
 ; Level palette file (ZPDATA/LEVELnn.ZPP, optional: tools/levelpal.py)
@@ -139,6 +140,8 @@ load_level:
         nextreg $44,a
         ld a,(ll_cbuf+CTF_SKY+1)
         nextreg $44,a
+        ld a,(ll_cbuf+CTF_LIGHT)        ; its buildings' lighting
+        ld (city_light),a
         ; the level's own palette, if it has one (ZPDATA/LEVELnn.ZPP, from
         ; levels/LEVELnn_PAL.json): in place of the city's.  None, or not a
         ; whole palette file: the city's stays.  (Into ll_cbuf: the city's
@@ -197,25 +200,88 @@ vis_load:
         xor a
         ld (vis_ok),a
         ld (vis_why),a
-        ld (vis_code),a
-        ld (vis_code+1),a
+        ld (vis_retry),a
+        ld h,a
+        ld l,a
+        ld (vis_code),hl
+        ld (vis_fsize),hl
+        ld (vis_stall),hl
+        ld (vr_pos),hl
         ld a,(ll_level+12)
         ld (ll_vpal+12),a
         ld a,(ll_level+13)
         ld (ll_vpal+13),a
-        ld hl,ll_vpal
-        ld de,ll_vbuf
-        ld bc,VPF_SIZE+1                ; (one more: a longer file isn't one)
-        call fh_load
+        call vr_open
         ld e,1                          ; (why not, for the log: 1 the
-        jr c,.err                       ;   open or read, A its error;
-        ld (vis_code),bc                ;   2 the size, read: BC)
-        ld hl,-VPF_SIZE
-        add hl,bc
+        jp c,.err                       ;   open, A its error)
+        call fh_size                    ; (the file's size, as the card's
+        jr nc,.sz                       ;   esxDOS says: a longer file
+        ld de,$FFFF                     ;   isn't one)
+.sz:    ld (vis_fsize),de
+        ; In VR_CHUNK pieces, each from its place (F_SEEK).  On a real Next
+        ; the reads of this file stopped at 596 bytes and then gave none
+        ; (read straight into slot 6 or through slot 4 alike): a piece that
+        ; doesn't come is tried again, the file closed and opened again, up
+        ; to VR_TRIES times.  Through slot 4, as the graphics are read.
+.lp:    ld hl,VPF_SIZE
+        ld de,(vr_pos)
+        or a
+        sbc hl,de
+        jr z,.got                       ; all of it
         ld a,h
+        or a
+        jr z,.n
+        ld hl,VR_CHUNK
+.n:     ld (vr_n),hl
+        ld a,(fh_handle)
+        ld bc,0
+        ld l,SEEK_START
+        call fh_seek                    ; (DE: vr_pos)
+        jr c,.again
+        nextreg ULA_MMU,PAGE_LEVEL
+        ld hl,(vr_pos)
+        ld de,ULA_ADDR+ll_vbuf-membank6
+        add hl,de
+        ld bc,(vr_n)
+        ld a,(fh_handle)
+        call fh_read
+        nextreg ULA_MMU,PAGE_ULA0       ; (the flags kept)
+        jr c,.again
+        ld a,b
+        or c
+        jr z,.again                     ; (none)
+        ld hl,(vr_pos)
+        add hl,bc
+        ld (vr_pos),hl
+        jr .lp
+.again: ld hl,(vis_stall)               ; (where the first stall was: the
+        ld a,h                          ;   log)
         or l
+        jr nz,.st
+        ld hl,(vr_pos)
+        ld (vis_stall),hl
+.st:    ld a,(fh_handle)
+        call fh_close
+        ld hl,vis_retry
+        ld a,(hl)
+        cp VR_TRIES
+        jr nc,.short                    ; (given up)
+        inc (hl)
+        call vr_open
+        jr nc,.lp
+.short: ld hl,(vr_pos)                  ; 2 the size: what could be read,
+        ld (vis_code),hl
         ld e,2
-        jr nz,.why                      ; (not all of it)
+        jr .why
+.got:   ld a,(fh_handle)
+        call fh_close
+        ld hl,VPF_SIZE
+        ld (vis_code),hl
+        ld de,(vis_fsize)
+        or a
+        sbc hl,de
+        ld e,2                          ;   or the file longer (or its size
+        jr nz,.why                      ;   unknown)
         ld hl,ll_vbuf
         ld de,ll_vmagic
         ld c,VPAL_VERSION
@@ -231,6 +297,18 @@ vis_load:
 .none:  xor a                           ; each level starts in normal vision
         ld (vision_mode),a              ; (its palette is in already)
         ret
+
+VR_CHUNK        equ 256                 ; vis_load: bytes a read
+VR_TRIES        equ 8                   ;   and the tries again, at most
+
+; vis_load: LEVELnn.ZPV opened -> carry and A an error, or not
+vr_open:
+        ld hl,ll_vpal
+        ld b,FA_READ|FA_OPEN_EX
+        jp fh_open
+
+vr_pos:     dw 0                        ; vis_load: bytes read so far
+vr_n:       dw 0                        ;   and this read's
 
 ; K_VISION pressed (main_loop, this page in slot 6): the next vision mode
 ; the VTOL has (vision_owned), or back to normal after the last; its
@@ -592,6 +670,7 @@ ll_pmagic:  db "ZPPL"
 ll_vpal:    db "ZPDATA/LEVEL00.ZPV", 0  ; digits at +12, +13 (as ll_level's)
 ll_vmagic:  db "ZPVS"
 ll_vbuf:    ds VPF_SIZE+1               ; the level's vision palettes (vis_load)
+        ASSERT ll_vbuf >= membank6 && ll_vbuf+VPF_SIZE+1 <= membank6+MEMBANK_SIZE
 ll_lbuf:    ds LVF_MAX                  ; the level file
 ll_cbuf:    ds CTF_DATA                 ; the city file's header and palette;
                                         ; then the level's palette file

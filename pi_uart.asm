@@ -26,7 +26,11 @@ pd_find:
         nextreg $A0,a
         xor a
         ld (pd_baud),a
-.probe: call pd_set_baud
+.probe: ld hl,(pd_probe_hook)           ; (each speed shown, if asked:
+        ld a,h                          ; pi_deploy.asm's start-up screen)
+        or l
+        call nz,.hook
+        call pd_set_baud
         ld hl,pd_s_probe
         call pd_send_str
         ld hl,pd_t_probe
@@ -40,6 +44,7 @@ pd_find:
         jr nz,.probe
         scf
         ret
+.hook:  jp (hl)
 
 ; The speed pd_baud (0-7: 115200 ... 2M baud) set for the Pi's UART, from
 ; the video timing's system clock (NextReg $11), the FIFOs emptied
@@ -207,6 +212,30 @@ pd_presc:
         PD_SPEEDS 27000000
         ASSERT 33000000/115200 < 16384
 
+; HL -> digits: 5 characters, a 0 after them
+decimal:
+        ld de,digits
+        ld bc,-10000
+        call .d
+        ld bc,-1000
+        call .d
+        ld bc,-100
+        call .d
+        ld bc,-10
+        call .d
+        ld a,l
+        add a,"0"
+        ld (de),a
+        ret
+.d:     ld a,"0"-1
+.s:     inc a
+        add hl,bc
+        jr c,.s
+        sbc hl,bc                       ; (carry clear: put back)
+        ld (de),a
+        inc de
+        ret
+
 pd_s_probe:     db 3, 13, "echo ZP$((1+1))K", 13, 0
 pd_t_probe:     db "ZP2K"
 pd_baud:        db 0                ; the speed found (0-7)
@@ -214,3 +243,5 @@ pd_want:        dw 0                ; pd_wait's 4 characters,
 pd_want2:       dw 0                ;   or either of two
 pd_ms:          dw 0
 pd_win:         ds 4                ; the last 4 bytes from the UART
+pd_probe_hook:  dw 0                ; 0, or called before each speed is tried
+digits:         ds 6                ; (decimal's)

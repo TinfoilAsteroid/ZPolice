@@ -21,9 +21,24 @@ The PI_ACCEL build sends the program and starts it itself, at start-up, over the
 2. Copy the folder to the Next's SD card as usual.
 3. Switch on with AlpineNext on the Pi and **let the Pi boot** (20 to 30 seconds) before loading the game.
 4. Load `zpolice_pihw.nex`. At start-up it finds the Pi's shell (trying AlpineNext's 8 UART speeds), checks
+   the shell is ready (`/ram` there and writable; `base64`, `md5sum`, `pgrep`, `pkill` and `nohup` there), checks
    whether this version is already in `/ram`, sends it if not (the border changes colour with each 1.2K sent:
    about 7 seconds at 115200 baud, under a second at 2M), starts it, checks it runs, and waits for it to mark the
    mailbox. With no Pi answering it carries on after about 0.8 s, and the Z80 draws as usual.
+   Each stage is shown on the screen as it starts (white), and its result over it (green, or red and why), the
+   last left 1.5 s to read: if the Next hangs or resets at start-up, the last line shows how far it got:
+
+   | Line | Stage |
+   |---|---|
+   | `PI INTERFACE ON (NEXTREG $A0)` | `pi_init`: the Pi debug interface switched on |
+   | `TRYING UART AT ... BAUD` | the UART routed to the Pi, each speed tried in turn |
+   | `PI ANSWERED AT ... BAUD` / `NO PI ANSWERED` | the shell found, or not (the game goes on) |
+   | `WAITING FOR PI READY` | the ready check above; `PI NOT READY: ...` and nothing sent if it fails |
+   | `CHECKING THE PI PROGRAM` | `PIVER.ZPD`: this version in `/ram` already? |
+   | `SENDING: PART n` / `CHECKING WHAT ARRIVED (MD5)` | `PIUP.ZPD`, each acknowledged part, then the md5 check |
+   | `LAUNCHING PIACCEL` | started, `pgrep` checking it runs |
+   | `WAITING FOR THE PI HANDSHAKE` | the program marking the mailbox over SPI |
+   | `PI ACCELERATOR RUNNING` / `NO HANDSHAKE` | then `STARTING THE GAME` |
 
 It runs as `/ram/piaccel --quiet`, its log in `/ram/piaccel.log`. Its settings come from the game at each level's start: `pi_cfg_up` and
 `pi_cfg_down` (the SPI clocks, MHz as 8.8: 4.0 and 11.0), `pi_cfg_quiet` (1) and `pi_cfg_fill` (1: the Pi draws the view,

@@ -1,1 +1,1 @@
-[ "$(cat /ram/zpv 2>/dev/null)" = 35dccfda80f611696a1e79503ea7c81f ] && [ -x /ram/piaccel ] && echo ZP$((7+1))H || echo ZP$((8+1))N
+[ "$(cat /ram/zpv 2>/dev/null)" = 7531a9a045c69e31bdec1b829d1e54c7 ] && [ -x /ram/piaccel ] && echo ZP$((7+1))H || echo ZP$((8+1))N

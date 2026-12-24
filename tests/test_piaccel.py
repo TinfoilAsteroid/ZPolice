@@ -261,10 +261,10 @@ def test_mailbox_layout_matches():
                  "PIMB_FIGS_LEN": mb.FIGS_LEN, "PIMB_LIST2": mb.LIST2, "PIMB_VIEW_SEQ": mb.VIEW_SEQ,
                  "PIMB_ANIMS": mb.ANIMS, "PIMB_FIGS": mb.FIGS, "PIMB_DIRTY_N": mb.DIRTY_N,
                  "PI_LIST_RECT": mb.LIST_RECT, "PI_LIST_SPR": mb.LIST_SPR, "PI_LIST_DEVIL": mb.LIST_DEVIL,
-                 "PI_LIST_PARTS": mb.LIST_PARTS, "PI_LIST_LINE": mb.LIST_LINE, "PI_LIST_SPANS": mb.LIST_SPANS,
+                 "PI_LIST_PARTS": mb.LIST_PARTS, "PI_LIST_LINE": mb.LIST_LINE, "PI_LIST_SPANS": mb.LIST_SPANS, "PI_LIST_RUNS": mb.LIST_RUNS,
                  "PI_FILL_MARK": mb.FILL_MARK, "PI_DOTS_MARK": mb.DOTS_MARK, "PI_LIST_STRIP": mb.LIST_STRIP,
                  "PI_LIST_DOTS": mb.LIST_DOTS, "PIMB_CFG_SEQ": mb.CFG_SEQ, "PIMB_CFG_UP": mb.CFG_UP,
-                 "PIMB_CFG_DOWN": mb.CFG_DOWN, "PIMB_CFG_QUIET": mb.CFG_QUIET, "PIMB_CFG_FILL": mb.CFG_FILL, "PIMB_CFG_WIN": mb.CFG_WIN, "PIMB_VISION": mb.VISION,
+                 "PIMB_CFG_DOWN": mb.CFG_DOWN, "PIMB_CFG_QUIET": mb.CFG_QUIET, "PIMB_CFG_FILL": mb.CFG_FILL, "PIMB_CFG_WIN": mb.CFG_WIN, "PIMB_VISION": mb.VISION, "PIMB_LIGHT": mb.LIGHT,
                  "PIMB_MODE": mb.MODE, "PIMB_CLEARED": mb.CLEARED, "PIMB_DIRTY_PAGE": mb.DIRTY_PAGE,
                  "PIMB_DIRTY": mb.DIRTY, "PIMB_LIST_MAX": mb.LIST_MAX, "PIMB_MAP_VER": mb.MAP_VER, "PIMB_FIGS_SEQ": mb.FIGS_SEQ,
                  "PIMB_LIST_LEN": mb.LIST_LEN, "PIMB_STATS": mb.STATS, "PIMB_LIST": mb.LIST, "PIMB_SIZE": mb.SIZE,
@@ -662,6 +662,8 @@ class FakeAlpine:
         self.started = False
         self.lines = []                 # every command line run
         self.uploads = 0
+        self.ready = True               # the ready check's answer (False: something missing)
+        self.screen = []                # the start-up screen's rows (deploy_boot)
 
     def in_sync(self):
         want = self.FSYS[self.cpu.nextreg.get(0x11, 0) & 7] // self.baud
@@ -730,6 +732,8 @@ class FakeAlpine:
             self.say("ZP2K\r\n")
         elif line == "stty -echo":
             self.echo = False
+        elif line.startswith("[ -d /ram ] && [ -w /ram ]"):
+            self.say("ZP7Y\r\n" if self.ready else "ZP6F\r\n")
         elif line.startswith('[ "$(cat /ram/zpv'):
             md5 = re.search(r"= ([0-9a-f]{32}) \]", line).group(1)
             have = self.files.get("/ram/zpv") == (md5 + "\n").encode() and "/ram/piaccel" in self.files
@@ -758,17 +762,40 @@ class FakeAlpine:
         self.say("alpinenext:/ram# ")
 
 
-def deploy_boot(baud, files=None):
+def boot_screen(cpu):
+    """The start-up screen's rows of text (pi_deploy.asm's stages), read off the ULA screen: [(text, attribute)]
+    for each row with any text"""
+    sym = zp.sym
+    font = [bytes(cpu.rd(sym["font8"] + c * 8 + k) for k in range(8)) for c in range(64)]
+    ula = cpu.page(sym["PAGE_ULA0"])
+    rows = []
+    for row in range(24):
+        text = ""
+        for col in range(32):
+            at = (row & 24) * 256 + (row & 7) * 32 + col
+            cell = bytes(ula[at + 256 * y] for y in range(8))
+            text += chr(32 + font.index(cell)) if cell in font else "?"
+        if text.strip():
+            rows.append((text.rstrip(), ula[0x1800 + row * 32]))
+    return rows
+
+
+def deploy_boot(baud, files=None, ready=True):
     """a boot of the PI_ACCEL build with pi_deploy on and AlpineNext on the UART at baud; pi/c (the C) started
-    as the shell starts piaccel: (the shell, pd_state, the speed found, the Pi)"""
+    as the shell starts piaccel: (the shell, pd_state, the speed found, the Pi); the start-up screen's rows in
+    shell.screen.  ready: the shell's answer to the ready check"""
     sym = zp.sym
     with zp.SD() as sd:
         cpu = zp.machine(sd)
         cpu.page(sym["PAGE_PIDEPLOY"])[sym["pd_enable"] - sym["LOGIC_ADDR"]] = 1
         pis = []
         shell = FakeAlpine(cpu, baud, files, on_start=lambda: pis.append(Pi(cpu, c=True)))
+        shell.ready = ready
         cpu.uart = shell
         try:
+            zp.run_until(cpu, lambda: cpu.pc == sym["pi_deploy_boot"], "the Pi's start", limit=3_000_000_000)
+            zp.run_until(cpu, lambda: cpu.pc == sym["kbd_double_on"], "the Pi started", limit=3_000_000_000)
+            shell.screen = boot_screen(cpu)
             zp.run_until(cpu, lambda: zp.at_scan(cpu, sym["PAGE_MAINMENU"]), "the main menu", limit=3_000_000_000)
             page = cpu.page(sym["PAGE_PIDEPLOY"])
             state = page[sym["pd_state"] - sym["LOGIC_ADDR"]]
@@ -1007,10 +1034,11 @@ def test_log_key_turns_timing_on():
                 first = save(True)
                 game = [x for x in first.splitlines() if x.startswith("GAME: MARK F;")]
                 zp.check(game and "NO COMPARISON" in first and "Pi draws: 8 frames" in first, f"the first file: {first}")
-                nums = [int(x) for x in game[0].split("CODE: ")[1].split()]
+                nums = [int(x) for x in game[0].split("RETRIES: ")[1].split("BUILT")[0].split()]
                 zp.check(nums[:4] == [1, 1, 1, 1] and nums[4] >= 5 and nums[5] == 0 and nums[7] >= 5 and nums[8] == 0,
                          f"the game's counts: {game[0]}")
-                zp.check(nums[9:] == [7, 1, 0, 0, 2056], f"the vision modes (owned, palettes, mode, why not, code; a "
+                zp.check(nums[9:] == [7, 1, 0, 0, 2056, 2056, 0, 0] and " BUILT 20" in game[0],
+                         f"the vision modes (owned, palettes, mode, why not, code, file size, stalled at, retries; a "
                          f"debug build: all): "
                          f"{game[0]}")
                 zp.check(cpu.page(mb.MAILBOX_PAGE)[mb.CFG_FILL] == 2, "A/B not sent")
@@ -1110,9 +1138,10 @@ def test_settings_mid_level():
     with_build(NEX, SYM, go)
 
 
-def delta_run(args):
+def delta_run(args, vision=0):
     """pi/c drawing the view (fill) with args: the game started, hovering with fire held for 8 frames (rounds over
-    the view), then turning and moving for 8: each frame's picture and the view bytes the Pi sent"""
+    the view), then turning and moving for 8: each frame's picture and the view bytes the Pi sent (pi.runs: the
+    rows sent as LIST_RUNS, all frames)"""
     sym = zp.sym
     with zp.SD() as sd:
         cpu = zp.machine(sd)
@@ -1125,8 +1154,11 @@ def delta_run(args):
             step()
         try:
             zp.start_game(cpu)
+            cpu.wr(sym["vision_mode"], vision)
             flips(cpu, 2)
             pics = []
+            pi.runs = 0
+            box = cpu.page(mb.MAILBOX_PAGE)
             for k in range(16):
                 if k < 8:
                     cpu.keys = {" "}                    # fire: rounds drawn over the Pi's view
@@ -1140,6 +1172,7 @@ def delta_run(args):
                 shown = cpu.nextreg.get(0x12, 0) * 2
                 pics.append(b"".join(bytes(cpu.page(shown + i)) for i in range(4)))
                 sent.append(pi.accel.last_sent)
+                pi.runs += list_tags(box, mb.LIST).get(mb.LIST_RUNS, 0)
             cpu.keys = set()
             return pics, sent, pi
         finally:
@@ -1166,6 +1199,36 @@ def test_c_delta():
     zp.check(max(hover) < 32768 // 3, f"hovering, still {max(hover)} bytes a frame")
 
 
+def test_c_runs():
+    """Rows too broken up for rectangles and spans go as LIST_RUNS (pl_runs plots them), not as pixels: night vision
+    green with windows, hovering and firing then turning: every frame's picture exactly as with the whole view sent,
+    with DMA+ and without, and as with the rows as pixels (--no-runs); runs were sent, and fewer bytes than as
+    pixels.  The roads black in night vision, no street dots"""
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    build_hw()
+    base = ["--z80-trig", "--windows"]
+    full, fsent, _ = with_build(NEX, SYM, lambda: delta_run(base + ["--no-delta"], vision=1))
+    for build in ((NEX, SYM), (NEX_HW, SYM_HW)):
+        pics, sent, pi = with_build(*build, lambda: delta_run(base, vision=1))
+        zp.check(not pi.trouble() and pi.accel.errors == 0, f"errors: {pi.log}")
+        bad = [k for k, (p, q) in enumerate(zip(pics, full)) if p != q]
+        zp.check(not bad, f"{os.path.basename(build[0])}: frames {bad} differ from sending the whole view")
+        zp.check(pi.runs > 0, f"{os.path.basename(build[0])}: no rows sent as runs")
+    raw_pics, raw_sent, raw_pi = with_build(NEX, SYM, lambda: delta_run(base + ["--no-runs"], vision=1))
+    zp.check(raw_pics == pics, "the pictures differ with the rows as pixels")
+    zp.check(raw_pi.runs == 0, "--no-runs: runs sent")
+    zp.check(sum(sent) < sum(raw_sent), f"runs {sum(sent)} bytes, not fewer than as pixels, {sum(raw_sent)}")
+    zp.note(f"view bytes a frame, night vision with windows: as runs {sent}; as pixels {raw_sent}; {pi.runs} rows "
+            "as runs in all")
+    ground = full[-1][100 * 256:128 * 256]       # (the ground near the craft: black, no street dots)
+    zp.check(ground.count(39) > 0.8 * len(ground) and zp.sym["DOT_COL"] not in ground,
+             f"the ground isn't black: {sorted(set(ground))}")
+
+
 NEX_HW, SYM_HW = (os.path.join(zp.ROOT, "tests", "pihw" + e) for e in (".nex", ".sym"))
 _built_hw = []
 
@@ -1186,7 +1249,8 @@ def list_tags(page, at):
         t = page[at]
         n[t if t >= 0x80 else 0] = n.get(t if t >= 0x80 else 0, 0) + 1
         at += (2 + 2 * t if t < 0x80 else {0x80: 3, 0x81: 6, 0x84: 8, 0x85: 2, 0x87: 6}.get(t) or
-               (2 + 2 * page[at + 1] if t == 0x83 else 3 + 3 * page[at + 2] if t == 0x86 else 4 + 2 * page[at + 3]))
+               (2 + 2 * page[at + 1] if t == 0x83 else 3 + 3 * page[at + 2] if t == 0x86 else
+                7 + 2 * page[at + 2] if t == 0x89 else 4 + 2 * page[at + 3]))
     return n
 
 
@@ -1362,7 +1426,7 @@ def test_c_windows():
 def test_c_night_vision():
     """Night vision, green (vision_mode 1), the Pi drawing the view: the buildings black (NV_FACE), their edges
     bright green (NV_EDGE), the panes of those with windows outlined mid green (NV_WIN); no building colours left;
-    the sky, ground and figures as in normal vision; the same monsters drawn.  The three entries are ones every
+    the ground black too (no street dots); the sky and figures as in normal vision; the same monsters drawn.  The three entries are ones every
     vision palette keeps (visionpal.KEEP), black and greens"""
     import visionpal as vp  # noqa: E402
     FACE, EDGE, WIN = 39, 15, 51
@@ -1397,7 +1461,57 @@ def test_c_night_vision():
         zp.check("vision: night vision green (the Pi drawing: outlines)" in nv[4].log and
                  not any(x.startswith("vision: ") for x in norm[4].log), f"{name}: the log's vision lines")
         zp.note(f"{name}: a frame: black {counts[FACE] // n}, edges {counts[EDGE] // n}, window outlines "
-                f"{counts[WIN] // n}; {same // n} pixels as in normal vision (the sky, ground, figures)")
+                f"{counts[WIN] // n}; {same // n} pixels as in normal vision (the sky, figures)")
+
+
+def test_c_mono():
+    """Night vision monochrome (vision_mode 2) and thermal (3, in blues), the Pi drawing the view: each building in greys by its distance in
+    cells (walls 6, 5, 4 ... from a cell away, the roofs a step lighter: the shade of the walls a cell nearer), from
+    the ramp only the monochrome palette has (visionpal.MONO_RAMP, the C's the same); no building colours left; the
+    same monsters drawn; and every level's monochrome palette has the ramp as greys"""
+    import visionpal as vp  # noqa: E402
+    ramp = [64 + v // 3 * 4 + v % 3 for v in range(8)]
+    zp.check(vp.MONO_RAMP == ramp, f"visionpal.MONO_RAMP {vp.MONO_RAMP}, not the C's {ramp}")
+    for lv in (1, 25, 50):
+        with open(os.path.join(zp.ROOT, "ZPDATA", f"LEVEL{lv:02d}.ZPV"), "rb") as f:
+            data = f.read()
+        for m, mode in ((2, "NVM"), (3, "THM")):
+            pal = data[8 + m * 512:8 + (m + 1) * 512]
+            want = [vp.pal_pair(c) for c in vp.RAMP[mode]]
+            zp.check(all(pal[2 * i:2 * i + 2] == want[v] for v, i in enumerate(ramp)), f"level {lv}: no {mode} ramp")
+        zp.check(vp.RAMP["NVM"] == [(v, v, v) for v in range(8)], "monochrome's ramp isn't greys")
+    if not have_sjasm():
+        return
+    if not build_c():
+        zp.note("no gcc: skipped")
+        return
+    for scene in SCENES[:2]:
+        name = scene[0]
+
+        def run(vision):
+            return with_build(NEX, SYM, lambda: played_run(scene, ["--z80-trig", "--fill", "--true-roofs", "--windows"],
+                                                           vision=vision))  # noqa: B023
+        norm = run(0)
+        for vision in (2, 3):
+            mono = run(vision)
+            check_ramp(name, vision, mono, norm, ramp)
+
+
+def check_ramp(name, vision, mono, norm, ramp):
+    """test_c_mono's checks of one run in monochrome or thermal"""
+    bld, used = 0, {}
+    name = f"{name}, {'monochrome' if vision == 2 else 'thermal'}"
+    for q in mono[0]:
+        for b in q:
+            if b < 64 and b % 4 != 3:
+                bld += 1
+            if b in ramp:
+                used[ramp.index(b)] = used.get(ramp.index(b), 0) + 1
+    zp.check(not bld, f"{name}: {bld} pixels in a building colour")
+    zp.check(len([v for v in used if v >= 2]) >= 4, f"{name}: shades used {sorted(used)}")
+    zp.check(mono[1] == norm[1], f"{name}: the monsters marked seen differ")
+    n = len(mono[0])
+    zp.note(f"{name}: a frame's pixels by shade: " + ", ".join(f"{v}: {used[v] // n}" for v in sorted(used)))
 
 
 def test_c_compare():
@@ -1505,10 +1619,40 @@ def test_deploy():
         zp.check(state == sym["PD_RUNNING"], f"pd_state {state}, not running (the handshake)")
         zp.check(pi and "attached" in pi.seen, "the Pi never marked the mailbox")
         zp.note(f"sent in {shell.uploads} upload, {len(shell.lines)} shell lines")
+        texts = [t for t, _ in shell.screen]
+        parts = sum(1 for t in shell.lines if t == "echo ZP$((4+1))A")
+        want = ["Z-POLICE: STARTING THE PI", "PI INTERFACE ON", "PI ANSWERED AT  576000 BAUD", "PI READY",
+                "CHECKING THE PI PROGRAM", f"SENDING: PART {parts:05d}", "PI PROGRAM SENT AND CHECKED",
+                "LAUNCHING PIACCEL", "PI ACCELERATOR RUNNING", "STARTING THE GAME"]
+        zp.check(texts == want, f"the start-up screen: {texts}")
+        zp.check(dict(shell.screen)["PI ACCELERATOR RUNNING"] == sym["PD_GREEN"], "the result not green")
+        ready = [k for k, t in enumerate(shell.lines) if t.startswith("[ -d /ram ]")]
+        ver = [k for k, t in enumerate(shell.lines) if t.startswith('[ "$(cat /ram/zpv')]
+        zp.check(len(ready) == 1 and ver and ready[0] < ver[0], "the ready check not once, before the version's")
         files = dict(shell.files)
         shell2, state2, _, _ = deploy_boot(576000, files)
         zp.check(shell2.uploads == 0, "the program sent again though it was there")
         zp.check(state2 == sym["PD_RUNNING"], f"booted again: pd_state {state2}")
+        texts = [t for t, _ in shell2.screen]
+        zp.check("PI PROGRAM UP TO DATE" in texts and not any(t.startswith("SENDING") for t in texts),
+                 f"booted again, the screen: {texts}")
+    with_build(NEX, SYM, go)
+
+
+def test_deploy_not_ready():
+    """The shell answers but isn't ready (no /ram, or a tool missing: its ready check says ZP6F): nothing sent
+    or started, pd_state PD_FAILED, and the start-up screen says why, in red"""
+    if not have_sjasm():
+        return
+
+    def go():
+        sym = zp.sym
+        shell, state, _, _ = deploy_boot(115200, ready=False)
+        zp.check(state == sym["PD_FAILED"], f"pd_state {state}, not PD_FAILED")
+        zp.check(shell.uploads == 0 and not shell.started, "sent or started anyway")
+        zp.check(not any(t.startswith('[ "$(cat /ram/zpv') for t in shell.lines), "the version checked anyway")
+        rows = dict(shell.screen)
+        zp.check(rows.get("PI NOT READY: /RAM OR TOOLS") == sym["PD_RED"], f"the screen: {shell.screen}")
     with_build(NEX, SYM, go)
 
 
@@ -1526,6 +1670,8 @@ def test_deploy_no_pi():
             zp.run_until(cpu, lambda: zp.at_scan(cpu, sym["PAGE_MAINMENU"]), "the main menu", limit=3_000_000_000)
             state = cpu.page(sym["PAGE_PIDEPLOY"])[sym["pd_state"] - sym["LOGIC_ADDR"]]
             zp.check(state == sym["PD_NO_PI"], f"pd_state {state}, not PD_NO_PI")
+            texts = [t for t, _ in boot_screen(cpu)]
+            zp.check("NO PI ANSWERED: Z80 DRAWS" in texts, f"the start-up screen: {texts}")
             zp.note(f"start-up with the probes: {(cpu.t - t0) / 28e6:.2f} s at 28 MHz")
     with_build(NEX, SYM, go)
 

@@ -566,6 +566,7 @@ class Cpu:
         self.pc = (ret + 1) & 0xFFFF
         if not hasattr(self, "esx_files"):
             self.esx_files, self.esx_next, self.esx_log = {}, 1, []
+            self.esx_stuck, self.esx_zpv = set(), set()
         A = self.r[7]
         bc = (self.r[0] << 8) | self.r[1]
         de = (self.r[2] << 8) | self.r[3]
@@ -604,6 +605,7 @@ class Cpu:
                 return err(self.ESX_ERR_NOFILE)
             h = self.esx_next; self.esx_next += 1
             self.esx_files[h] = f
+            if path.upper().endswith(".ZPV"): self.esx_zpv.add(h)
             ok(h)
         elif fn in (0x9B, 0x9D, 0x9E, 0x9F, 0xA1):
             f = self.esx_files.get(A)
@@ -613,6 +615,11 @@ class Cpu:
             elif fn == 0x9D:                            # F_READ
                 cap = getattr(self, "esx_read_max", None)  # (a real Next may return fewer: as far as a
                 n = bc if not cap else min(bc, cap - f.tell() % cap)   # boundary every cap bytes)
+                stall = getattr(self, "esx_stall_at", None)  # (a real Next's LEVELnn.ZPV reads stopped at 596 bytes
+                if stall is not None and A in self.esx_zpv:  # and that handle then read none: 2026-12-22)
+                    if A in self.esx_stuck: n = 0
+                    elif f.tell() < stall < f.tell() + n:
+                        n = stall - f.tell(); self.esx_stuck.add(A)
                 data = f.read(n)
                 for i, v in enumerate(data): self.wr((self.ix + i) & 0xFFFF, v)
                 set_bc(len(data)); ok()

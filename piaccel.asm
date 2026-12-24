@@ -110,6 +110,8 @@ PIMB_HTAB       equ 64          ; htab, the 32 heights      Z80, each frame
                                 ; (in bank 5, which the Pi can't read)
 PIMB_VISION     equ 128         ; vision_mode: the Pi draws night vision green  Z80, each frame
                                 ; as outlines
+PIMB_LIGHT      equ 129         ; light_axis: the buildings' sides lit  Z80, each frame
+                                ; (0 Z, 1 X, 2 both: light_frame)
 PIMB_CFG_WIN    equ 136         ; PI WINDOWS: walls' windows to so many cells, 0 none  Z80
 PIMB_CFG_SEQ    equ 137         ; the settings' count: + 1 each level  Z80
 PIMB_CFG_UP     equ 138         ; DW the SPI clock, Next to Pi (the Pi
@@ -200,6 +202,10 @@ PI_LIST_PARTS   equ $86         ; particles: pixels across, how many, then x,
                                 ; row, colour each
 PI_LIST_LINE    equ $87         ; a line: x, row, x, row, colour
 PI_LIST_SPANS   equ $88         ; as a strip, its rows all different
+PI_LIST_RUNS    equ $89         ; one row's runs: row, how many (1-255), 4
+                                ; colours, then x and (colour 0-3) << 6 |
+                                ; length - 1 each (rows too broken up for
+                                ; rectangles and spans)
 PI_WAIT_OUTER   equ 8           ; x 65536 polls (~60 T each): ~1.1 s at 28 MHz
 PI_RETRY_FRAMES equ 50          ; frames the Z80 draws itself after a time out
 
@@ -345,6 +351,8 @@ pi_begin:
         ld (PI_MB+PIMB_VIEW_R),a
         ld a,(vision_mode)              ; (night vision green: the Pi's
         ld (PI_MB+PIMB_VISION),a        ;   buildings black, outlined)
+        ld a,(light_axis)               ; (the sides lit: light_frame)
+        ld (PI_MB+PIMB_LIGHT),a
         ld a,(pi_seq)
         inc a
         ld (pi_seq),a

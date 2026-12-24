@@ -66,8 +66,21 @@ _DP = sf.load_devil_palette()
 DEVIL_VISION = {m: {**{e: _DP[e][m] for e in sf.DEVIL_ENTRIES}, sf.DEVIL_EYE_ENTRY: (0, 0, 0)}
                 for m in ("NVG", "NVM", "THM")}
 
+# Night vision monochrome's grey ramp, for the Pi drawing the view (it
+# shades each building by its distance: pi/c piaccel.h MONO_RAMP), and
+# thermal's blue one in the same entries: grey v
+# (0 black .. 7 white) at MONO_RAMP[v], entries 0-2 of colour families
+# 16-18 (kept free: no building's, gentables.py BLD_FAMILIES); only the
+# monochrome palette has them as greys
+MONO_RAMP = [64 + v // 3 * 4 + v % 3 for v in range(8)]
+assert not set(MONO_RAMP) & KEEP
+# Thermal shades its buildings by distance the same way, from the same
+# entries as blues (dark to light): RAMP[mode][v] for monochrome and thermal
+RAMP = {"NVM": [(v, v, v) for v in range(8)],
+        "THM": [(0, 0, 0), (0, 0, 1), (0, 0, 2), (0, 1, 3), (0, 1, 4), (0, 2, 5), (0, 3, 6), (1, 4, 7)]}
+
 # The roads, by mode
-ROAD = {"NVG": (0, 1, 0), "NVM": (2, 2, 2), "THM": (0, 0, 1)}
+ROAD = {"NVG": (0, 1, 0), "NVM": (1, 1, 1), "THM": (0, 0, 1)}   # (NVM: under the Pi's furthest grey, 2)
 FIGURES = sf.load_vision()            # the figure colours' own, by mode
 
 
@@ -114,6 +127,8 @@ def vision(normal, mode):
             out.append(tuple(FIGURES[mode][i - sf.SPR_PAL0]) if i > sf.SPR_PAL0 else (0, 0, 0))
         else:
             out.append(shade(c, mode, roof=(i % 4 == SHADE_ROOF)))
+    for v, i in enumerate(MONO_RAMP if mode in RAMP else []):
+        out[i] = RAMP[mode][v]
     assert not any(map(levelpal.is_transparent, out))
     return out
 
